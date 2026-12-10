@@ -40,7 +40,7 @@
         </div>
         <section class="c-card flush">
           <table class="lt">
-            <thead><tr><th style="width:56px"></th><th>Name</th><th>IPs</th><th>DNS groups</th><th>Usage</th><th>After limit</th><th>Expires</th><th style="width:80px"></th></tr></thead>
+            <thead><tr><th style="width:56px"></th><th>Name</th><th>IPs</th><th>DNS groups</th><th>Usage</th><th>After limit</th><th>Expires</th><th style="width:112px"></th></tr></thead>
             <tbody id="rows"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
           </table>
         </section>
@@ -75,6 +75,19 @@
       <div class="frow"><label for="c-exp">Expires</label><div><input class="input mono" id="c-exp" type="date"></div></div>
     </div>
     <div class="dialog-foot"><button class="btn btn--ghost" id="c-reset-use" hidden><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Reset usage</button><span style="flex:1"></span><button class="btn" data-close>Cancel</button><button class="btn btn--primary" id="c-save">Save</button></div>
+  </div>
+</div>
+
+<div class="modal" id="m-link" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="l-title" style="max-width:540px">
+    <div class="dialog-head"><h2 id="l-title">Registration link</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <p style="font-size:calc(13px*var(--fs));color:var(--text-2);line-height:1.55;margin-bottom:12px">Open this link on the device. It registers the address the panel sees to this client, and later registrations from the same link replace that address instead of adding another one.</p>
+      <div class="ro"><input class="input mono" readonly id="l-url" aria-label="Registration link"><button class="icon-btn" id="l-copy" aria-label="Copy link"><svg class="icon icon-16"><use href="#i-copy"></use></svg></button></div>
+      <div class="hint" id="l-state" style="margin-top:8px"></div>
+      <div class="callout warn" style="margin-top:12px;font-size:calc(12.5px*var(--fs))"><svg class="icon icon-16"><use href="#i-alert"></use></svg><div>Anyone with this link can register an address to this client. Make a new link if it leaked; the old one stops working at once.</div></div>
+    </div>
+    <div class="dialog-foot"><button class="btn btn--ghost" id="l-new"><svg class="icon icon-14"><use href="#i-refresh"></use></svg>New link</button><span style="flex:1"></span><button class="btn btn--primary" data-close>Done</button></div>
   </div>
 </div>
 

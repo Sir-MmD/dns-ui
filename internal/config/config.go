@@ -18,6 +18,7 @@ type General struct {
 	Whitelist       bool    `json:"whitelist"`
 	PublicLimitGB   float64 `json:"public_limit_gb"`
 	PublicSpeedMbps float64 `json:"public_speed_mbps"`
+	Connect         bool    `json:"connect"`   // the client IP registration page
 	Retention       bool    `json:"retention"` // delete logs older than 1 month
 }
 

@@ -1,0 +1,13 @@
+{
+  "name": "DNS-UI Connect",
+  "short_name": "DNS-UI",
+  "description": "Register this device's address to your DNS-UI client.",
+  "start_url": "./connect",
+  "scope": "./connect",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "icons": [
+    { "src": "assets/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

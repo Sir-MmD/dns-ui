@@ -206,6 +206,19 @@ func (w *webServer) routes() []route {
 		{Method: "PATCH", Path: "/clients/{id}", Group: "Clients", Title: "Turn a client on or off", Auth: admin, Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: clientJSON, h: w.toggleClient},
 		{Method: "DELETE", Path: "/clients/{id}", Group: "Clients", Title: "Delete a client", Auth: admin, Desc: "Its IPs can no longer use the resolver.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClient},
 		{Method: "POST", Path: "/clients/{id}/reset", Group: "Clients", Title: "Reset usage", Auth: admin, Desc: "Sets the client's used data to zero and starts a new period.", Params: []param{idParam}, Returns: clientJSON, h: w.resetClient},
+		{Method: "POST", Path: "/clients/{id}/connect", Group: "Clients", Title: "New registration link", Auth: admin,
+			Desc:   "Replaces the client's registration key: the old link stops working. The link is the panel's connect page with ?key= this value.",
+			Params: []param{idParam}, Returns: `{"connect_key": "Kj3…"}`, h: w.rotateConnect},
+
+		// ---- registration page ----
+		{Method: "GET", Path: "/connect", Group: "Registration", Title: "Registration state", Auth: public,
+			Desc:    "Called by the public connect page, not by API clients. Gives the address the request came from, and the client the key belongs to. Turn the page on in Settings > General (connect).",
+			Params:  []param{p("key", "query", "string", false, "the client's registration key; without it only the address comes back")},
+			Returns: `{"enabled": true, "ip": "198.51.100.7", "registered": true, "client": {"name": "Office", "enabled": true, "limit_gb": 50, "speed_mbps": 2, "used_bytes": 0, "blocked": false, "ips": ["198.51.100.7"]}}`, h: w.connectInfo},
+		{Method: "POST", Path: "/connect", Group: "Registration", Title: "Register this address", Auth: public,
+			Desc:   "Registers the address the request came from to the client of the key, replacing the address its link registered before. Five wrong keys in 15 minutes block the address.",
+			Params: []param{p("key", "body", "string", true, "the client's registration key")},
+			Body:   `{"key": "Kj3…"}`, Returns: `{"ok": true, "ip": "198.51.100.7", "client": {...}}`, h: w.connectRegister},
 
 		// ---- logs ----
 		{Method: "GET", Path: "/logs/info", Group: "Logs", Title: "Log storage", Auth: admin, Desc: "Database size, free disk, growth per month, row counts and warnings of the last 24 hours.",
@@ -239,7 +252,7 @@ func (w *webServer) routes() []route {
 				p("port", "body", "integer", false, "panel port"), p("path", "body", "string", false, "panel path, starts and ends with / (letters, digits and . _ ~ - /)"),
 				p("listen_ip", "body", "string", false, "address the panel listens on, empty for all"), p("domain", "body", "string", false, "the panel's address: a domain like panel.example.com or an IP address, used for SSL and node links"),
 				p("whitelist", "body", "boolean", false, "only clients may use the resolver"), p("public_limit_gb", "body", "number", false, "public mode: data per IP and month, 0 for no limit"),
-				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"),
+				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"), p("connect", "body", "boolean", false, "the client IP registration page"),
 				p("retention", "body", "boolean", false, "delete logs older than one month"),
 			}, `{"whitelist": true, "retention": true}`),
 		section("ssl", "SSL", "The panel's certificate, also used by DNS over TLS and HTTPS, for the address in general.domain. An IP address gets a short-lived Let's Encrypt certificate (about 6 days) that renews on its own; it needs http, not cf. Then call POST /ssl/obtain.",

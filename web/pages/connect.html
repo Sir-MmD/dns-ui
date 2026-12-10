@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Connect</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b0d12">
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+body{ min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:32px 16px; position:relative; overflow-x:hidden; }
+body::before{ content:''; position:fixed; inset:0; z-index:0; pointer-events:none;
+  background-image:radial-gradient(circle,var(--border-strong) 1px,transparent 1.4px); background-size:22px 22px;
+  -webkit-mask-image:radial-gradient(ellipse 60% 55% at 50% 45%,#000 10%,transparent 75%); mask-image:radial-gradient(ellipse 60% 55% at 50% 45%,#000 10%,transparent 75%); opacity:.7; }
+body::after{ content:''; position:fixed; left:50%; top:42%; width:640px; height:420px; transform:translate(-50%,-50%); z-index:0; pointer-events:none;
+  background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 14%,transparent),transparent); }
+.connect{ position:relative; z-index:1; width:100%; max-width:420px; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:28px 28px 24px; box-shadow:var(--shadow-md); }
+.cn-brand{ display:flex; flex-direction:column; align-items:center; gap:10px; margin-bottom:20px; text-align:center; }
+.cn-brand .logo{ width:56px; height:56px; }
+.cn-brand h1{ font-size:calc(20px*var(--fs)); font-weight:700; letter-spacing:-.01em; }
+.cn-brand p{ font-size:calc(12.5px*var(--fs)); color:var(--text-3); margin-top:-4px; line-height:1.5; }
+.cn-ip{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); margin-bottom:14px; }
+.cn-ip span{ font-size:calc(12px*var(--fs)); color:var(--text-3); }
+.cn-ip b{ font-size:calc(13px*var(--fs)); overflow-wrap:anywhere; text-align:right; }
+.cn-form{ display:flex; flex-direction:column; gap:12px; }
+.cn-btn{ justify-content:center; padding:10px 12px; font-size:calc(13.5px*var(--fs)); }
+.cn-client{ border:1px solid var(--border); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+.cn-client-head{ display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.cn-client-head b{ font-size:calc(14px*var(--fs)); font-weight:650; }
+.cn-client .use{ min-width:0; }
+.cn-client .use span{ font-family:var(--font-mono); font-size:calc(12px*var(--fs)); }
+.cn-client .meter{ height:5px; margin-top:5px; }
+.cn-note{ font-size:calc(12px*var(--fs)); color:var(--text-3); line-height:1.6; }
+.cn-foot{ position:relative; z-index:1; margin-top:18px; text-align:center; font-size:calc(11.5px*var(--fs)); color:var(--text-3); max-width:420px; line-height:1.7; }
+</style>
+</head>
+<body>
+<main class="connect">
+  <div class="cn-brand">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><use href="#logo"></use></svg>
+    <div><h1>Connect this device</h1></div>
+    <p>Your address is registered to your client, so the resolver knows who you are.</p>
+  </div>
+
+  <div class="callout warn" id="off" hidden><svg class="icon icon-16"><use href="#i-alert"></use></svg><div>The registration page is off. Ask the panel admin for a new link.</div></div>
+
+  <div class="cn-ip"><span>Your address</span><b class="mono" id="ip">…</b></div>
+
+  <div class="cn-client" id="done" hidden>
+    <div class="cn-client-head"><b id="c-name">-</b><span class="badge" id="c-badge">Active</span></div>
+    <div class="use" id="c-use"></div>
+    <div class="cn-note" id="c-note"></div>
+  </div>
+
+  <div class="cn-form" id="cn-form">
+    <div class="field"><label for="key">Registration key</label><input class="input mono" id="key" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="From your link"></div>
+    <div class="callout warn" id="err" hidden style="font-size:calc(12.5px*var(--fs))"><svg class="icon icon-16"><use href="#i-alert"></use></svg><div id="err-t"></div></div>
+    <button class="btn btn--primary cn-btn" type="button" id="go"><svg class="icon icon-16"><use href="#i-shield"></use></svg><span id="go-t">Register this device</span></button>
+    <p class="cn-note" id="hint">Open the link your admin sent, or paste its key here. Registering again from another network replaces only the address this link used before.</p>
+  </div>
+</main>
+
+<div class="cn-foot">This page uses the address the panel sees. Behind a VPN or proxy it registers that exit address.</div>
+<script src="assets/js/connect.js"></script>
+</body>
+</html>

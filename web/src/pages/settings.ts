@@ -3,7 +3,7 @@ import { bindSvc, refresh as refreshDns } from '../svc';
 
 interface Listener { proto: string; ip: string; port: number; path?: string; enabled: boolean }
 interface Settings {
-  general: { listen_ip: string; port: number; path: string; domain: string; whitelist: boolean; public_limit_gb: number; public_speed_mbps: number; retention: boolean };
+  general: { listen_ip: string; port: number; path: string; domain: string; whitelist: boolean; public_limit_gb: number; public_speed_mbps: number; connect: boolean; retention: boolean };
   ssl: { method: string; email: string; http_port: number; cf_token: string; cert_path: string; key_path: string; auto_renew: boolean };
   cert: { domain: string; issuer: string; expires: number; days: number; valid: boolean; short: boolean };
   dns: { listeners: Listener[]; upstreams: string[]; cache: boolean; ttl: number };
@@ -48,6 +48,7 @@ start(async () => {
     const g = S.general;
     inp('g-ip').value = g.listen_ip; inp('g-port').value = String(g.port); inp('g-path').value = g.path; inp('g-domain').value = g.domain;
     inp('g-plimit').value = String(g.public_limit_gb); inp('g-pspeed').value = String(g.public_speed_mbps);
+    inp('g-connect').checked = g.connect;
     inp('ret').checked = g.retention; retDraw(); pub();
   }
   function retDraw() {
@@ -58,7 +59,8 @@ start(async () => {
   async function saveGeneral(extra: Record<string, unknown> = {}) {
     const g = Object.assign({}, S.general, {
       listen_ip: inp('g-ip').value.trim(), port: +inp('g-port').value, path: inp('g-path').value.trim(), domain: inp('g-domain').value.trim(),
-      public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0, retention: inp('ret').checked,
+      public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0,
+      connect: inp('g-connect').checked, retention: inp('ret').checked,
     }, extra);
     const r = await put<{ redirect?: string }>('settings/general', g);
     S.general = g;
@@ -67,6 +69,7 @@ start(async () => {
     refreshStatus();
   }
   fillGeneral();
+  inp('g-connect').addEventListener('change', () => { saveGeneral().catch(fail); });
   get('logs/info').then(i => { logInfo = i; $('ret-size').textContent = bytes(i.size); retDraw(); }).catch(() => { /* ignore */ });
   inp('ret').addEventListener('change', () => {
     if (inp('ret').checked) { saveGeneral({ retention: true }).catch(fail); retDraw(); return; }

@@ -4,6 +4,7 @@ interface Group { id: number; name: string }
 interface Client {
   id: number; name: string; enabled: boolean; ips: string[]; ccs: string[]; all_groups: boolean; groups: number[];
   limit_gb: number; speed_mbps: number; reset: string; expires: string; used_bytes: number; blocked: boolean; throttled: boolean;
+  connect_key?: string; connect_ip?: string;
 }
 
 start(async st => {
@@ -23,7 +24,7 @@ start(async st => {
       + '<td><div class="use"><span' + (over ? ' style="color:var(--warn)"' : '') + '>' + bytes(c.used_bytes) + ' / ' + (c.limit_gb ? c.limit_gb + ' GB' : '∞') + '</span>' + (c.limit_gb ? '<div class="meter' + (over ? ' meter--warn' : '') + '"><i style="width:' + pct + '%"></i></div>' : '') + '</div></td>'
       + '<td class="mono muted">' + (c.limit_gb ? (c.speed_mbps ? c.speed_mbps + ' Mbps' : 'stopped') : '') + '</td>'
       + '<td class="mono muted"' + (expired ? ' style="color:var(--error)"' : '') + '>' + esc(exp) + '</td>'
-      + '<td class="r"><button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button><button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+      + '<td class="r"><button class="icon-btn" data-link="' + i + '" aria-label="Registration link">' + icon('i-link', 'icon-16') + '</button><button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button><button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
   }
   function draw() {
     const q = $<HTMLInputElement>('q').value.trim().toLowerCase();
@@ -37,6 +38,42 @@ start(async st => {
   }
   await load();
   $('q').addEventListener('input', draw);
+
+  // registration link
+  let linked: Client | null = null;
+  function drawLink() {
+    if (!linked) return;
+    $('l-title').textContent = 'Registration link · ' + linked.name;
+    $<HTMLInputElement>('l-url').value = linked.connect_key
+      ? new URL('connect?key=' + encodeURIComponent(linked.connect_key), location.href).href : '';
+    $('l-state').textContent = linked.connect_ip
+      ? 'The link last registered ' + linked.connect_ip + '.'
+      : 'No address has used this link yet.';
+    if (linked.blocked) $('l-state').textContent += ' The client is disabled or expired, so registered addresses get no service.';
+  }
+  async function showLink(c: Client) {
+    linked = c;
+    if (!c.connect_key) {
+      try { const r = await post<{ connect_key: string }>('clients/' + c.id + '/connect'); c.connect_key = r.connect_key; await load(); }
+      catch (er) { fail(er); return; }
+    }
+    drawLink();
+    openModal('m-link');
+  }
+  $('l-copy').addEventListener('click', async () => {
+    const el = $<HTMLInputElement>('l-url');
+    try { await navigator.clipboard.writeText(el.value); toast('Link copied'); }
+    catch { el.select(); toast('Press Ctrl+C to copy the link'); }
+  });
+  $('l-new').addEventListener('click', async () => {
+    if (!linked) return;
+    if (!await confirmBox('New registration link', 'The current link stops working at once. Addresses it already registered stay registered.', 'Make a new link')) return;
+    try {
+      const r = await post<{ connect_key: string }>('clients/' + linked.id + '/connect');
+      linked.connect_key = r.connect_key; await load(); drawLink();
+      toast('New link made; the old one no longer works');
+    } catch (er) { fail(er); }
+  });
 
   // editor
   let self: Client | null = null, grp: number[] = [], scope = 'all';
@@ -62,6 +99,7 @@ start(async st => {
   }
   document.addEventListener('click', async e => {
     const t = e.target as HTMLElement;
+    const lk = t.closest('[data-link]'); if (lk) { await showLink(clients[+lk.getAttribute('data-link')!]); return; }
     const ed = t.closest('[data-edit]'); if (ed) { fill(clients[+ed.getAttribute('data-edit')!]); openModal('m-client'); return; }
     const dl = t.closest('[data-del]');
     if (dl) {
