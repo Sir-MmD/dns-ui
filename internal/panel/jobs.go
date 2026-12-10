@@ -46,6 +46,7 @@ func (p *Panel) jobs(ctx context.Context) {
 			p.geoJob(ctx)
 			p.updateJob(ctx)
 			p.backupJob(ctx)
+			p.xraySubJob(ctx)
 			if now.Sub(lastRenew) >= time.Hour { // short-lived IP certificates last about 6 days
 				lastRenew = now
 				go p.acme.renew(ctx)
@@ -97,4 +98,22 @@ func (p *Panel) backupJob(ctx context.Context) {
 			p.Log.Warn("scheduled backup failed", "comp", "telegram", "err", err)
 		}
 	}()
+}
+
+func (p *Panel) xraySubJob(ctx context.Context) {
+	cfg := config.LoadXray(p.DB)
+	for _, s := range cfg.Subscriptions {
+		if !s.Enabled || s.IntervalH <= 0 {
+			continue
+		}
+		if time.Since(time.Unix(s.LastSync, 0)) < time.Duration(s.IntervalH)*time.Hour {
+			continue
+		}
+		id := s.ID
+		go func() {
+			if _, err := p.syncXraySub(ctx, id); err != nil {
+				p.Log.Warn("scheduled xray subscription sync failed", "comp", "xray", "sub", id, "err", err)
+			}
+		}()
+	}
 }

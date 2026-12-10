@@ -133,24 +133,42 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	ips, err := e.res.Load().LookupIP(ctx, name, false)
-	cancel()
-	var dest netip.Addr
-	for _, ip := range ips {
-		if e.allowedDest(ip) {
-			dest = ip
-			break
+	var up net.Conn
+	g := cfg.groups[gid]
+	useXray := g != nil && g.XrayOutbound != "" && cfg.cfg.XrayEnabled && e.xrayDial != nil
+	if useXray {
+		dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		up, err = e.xrayDial(dctx, g.XrayOutbound, net.JoinHostPort(name, strconv.Itoa(port)))
+		dcancel()
+		if err != nil {
+			if cfg.cfg.XrayKillSwitch {
+				finish("failed")
+				return
+			}
+			// Fall back to direct dial when kill switch is off.
+			up = nil
 		}
 	}
-	if !dest.IsValid() {
-		finish("failed")
-		return
-	}
-	up, err := net.DialTimeout("tcp", netip.AddrPortFrom(dest, uint16(port)).String(), 8*time.Second)
-	if err != nil {
-		finish("failed")
-		return
+	if up == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ips, err := e.res.Load().LookupIP(ctx, name, false)
+		cancel()
+		var dest netip.Addr
+		for _, ip := range ips {
+			if e.allowedDest(ip) {
+				dest = ip
+				break
+			}
+		}
+		if !dest.IsValid() {
+			finish("failed")
+			return
+		}
+		up, err = net.DialTimeout("tcp", netip.AddrPortFrom(dest, uint16(port)).String(), 8*time.Second)
+		if err != nil {
+			finish("failed")
+			return
+		}
 	}
 	defer up.Close()
 	if _, err := up.Write(head); err != nil {

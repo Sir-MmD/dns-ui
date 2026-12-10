@@ -24,6 +24,7 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/logs"
 	"github.com/Sir-MmD/dns-ui/internal/pki"
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
 // Panel is the running panel.
@@ -36,6 +37,7 @@ type Panel struct {
 	CA      *pki.CA
 	DNS     *dnssrv.Server
 	Engine  *engine.Engine
+	Xray    *xray.Manager
 	Started time.Time
 
 	nodes    *nodeManager
@@ -89,6 +91,15 @@ func (p *Panel) Run(ctx context.Context) error {
 	p.loadCert()
 
 	local, _ := p.DB.LocalNode()
+	p.Xray = xray.NewManager(p.Dir, filepath.Join(p.Dir, "geo"), p.Log.With("comp", "xray"), func(s xray.Settings) {
+		p.DB.PutJSON(config.KeyXray, s)
+	})
+	if err := p.Xray.Apply(config.LoadXray(p.DB)); err != nil {
+		p.Log.Warn("xray startup", "comp", "xray", "err", err)
+	}
+	defer p.Xray.Stop()
+	go p.Xray.RunFailoverLoop(ctx)
+
 	p.Engine = engine.New(engine.Options{
 		Log: p.Log.With("comp", "engine"),
 		Geo: p.Geo,
@@ -99,7 +110,8 @@ func (p *Panel) Run(ctx context.Context) error {
 			c.NodeID = local.ID
 			p.Logs.AddConn(c)
 		},
-		ACME: p.acme.challenge,
+		ACME:     p.acme.challenge,
+		XrayDial: p.Xray.Dial,
 	})
 	defer p.Engine.Close()
 	p.DNS = dnssrv.New(p.Log.With("comp", "dns"), p.Logs, p.Country, mapper{p}, p.Cert)

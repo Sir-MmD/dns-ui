@@ -9,6 +9,8 @@ services:
     container_name: dns-ui
     network_mode: host
     cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun # for Xray-core TUN tunnel (optional)
     restart: unless-stopped
     volumes:
       - dns-ui:/etc/dns-ui

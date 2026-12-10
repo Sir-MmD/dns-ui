@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
 // General is Settings > General.
@@ -134,6 +135,7 @@ const (
 	KeyTelegram = "telegram"
 	KeyAPI      = "api"
 	KeyUpdate   = "update"
+	KeyXray     = "xray"
 )
 
 // Load reads a section with its defaults filled in.
@@ -179,6 +181,13 @@ func LoadAPI(db *store.DB) API {
 func LoadUpdate(db *store.DB) Update {
 	v := DefaultUpdate()
 	db.GetJSON(KeyUpdate, &v)
+	return v
+}
+
+func LoadXray(db *store.DB) xray.Settings {
+	v := xray.DefaultSettings()
+	db.GetJSON(KeyXray, &v)
+	v.Normalize()
 	return v
 }
 

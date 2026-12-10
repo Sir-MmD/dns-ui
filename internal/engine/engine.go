@@ -28,8 +28,9 @@ type GroupConf struct {
 	Layer   string       `json:"layer"`
 	Domains []string     `json:"domains"`
 	Geosite []string     `json:"geosite"`
-	Pool    string       `json:"pool,omitempty"`
-	Ports   []store.Port `json:"ports,omitempty"`
+	Pool         string       `json:"pool,omitempty"`
+	Ports        []store.Port `json:"ports,omitempty"`
+	XrayOutbound string       `json:"xray_outbound,omitempty"`
 }
 
 // ClientConf is a whitelist client as the engine sees it.
@@ -60,8 +61,11 @@ type Config struct {
 	Throttle  []Throttle   `json:"throttle"`
 	Upstreams []string     `json:"upstreams"`
 	Reserved  []store.Port `json:"reserved,omitempty"`
-	Trusted   []string     `json:"trusted,omitempty"` // the panel: may reach any name (Telegram through a node)
-	Geo       string       `json:"geo,omitempty"`     // the panel's geo files version: an older node updates its own
+	Trusted        []string     `json:"trusted,omitempty"` // the panel: may reach any name (Telegram through a node)
+	Geo            string       `json:"geo,omitempty"`     // the panel's geo files version: an older node updates its own
+	XrayEnabled    bool         `json:"xray_enabled,omitempty"`
+	XrayKillSwitch bool         `json:"xray_kill_switch,omitempty"`
+	XrayTUN        string       `json:"xray_tun,omitempty"`
 }
 
 // Stats is a snapshot of counters since the last call (deltas) plus gauges.
@@ -80,10 +84,11 @@ type Stats struct {
 
 // Engine runs the proxies for one Config.
 type Engine struct {
-	log    *slog.Logger
-	geo    *geo.Store
-	events func(logs.Conn)
-	acme   func(host, path string) ([]byte, bool) // answers HTTP-01 challenges on port 80 (panel only)
+	log      *slog.Logger
+	geo      *geo.Store
+	events   func(logs.Conn)
+	acme     func(host, path string) ([]byte, bool) // answers HTTP-01 challenges on port 80 (panel only)
+	xrayDial func(ctx context.Context, tag, addr string) (net.Conn, error)
 
 	applyMu  sync.Mutex // one Apply at a time, so an older config never lands after a newer one
 	cfg      atomic.Pointer[compiled]
@@ -122,15 +127,16 @@ type compiled struct {
 type Options struct {
 	Log    *slog.Logger
 	Geo    *geo.Store
-	Events func(logs.Conn)
-	ACME   func(host, path string) ([]byte, bool)
+	Events   func(logs.Conn)
+	ACME     func(host, path string) ([]byte, bool)
+	XrayDial func(ctx context.Context, tag, addr string) (net.Conn, error)
 	// L7Ports overrides 443 and 80 (tests).
 	HTTPSPort, HTTPPort int
 }
 
 // New creates an engine with nothing running.
 func New(o Options) *Engine {
-	e := &Engine{log: o.Log, geo: o.Geo, events: o.Events, acme: o.ACME, usage: map[string]int64{}}
+	e := &Engine{log: o.Log, geo: o.Geo, events: o.Events, acme: o.ACME, xrayDial: o.XrayDial, usage: map[string]int64{}}
 	e.l7Ports = [2]int{443, 80}
 	if o.HTTPSPort > 0 {
 		e.l7Ports[0] = o.HTTPSPort

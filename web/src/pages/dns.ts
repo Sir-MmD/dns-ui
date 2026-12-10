@@ -3,7 +3,7 @@ import { $, closeModals, confirmBox, del, esc, fail, flag, get, icon, openModal,
 interface Port { proto: string; from: number | ''; to?: number | '' }
 interface Group {
   id: number; name: string; enabled: boolean; position: number; domains: string[]; geosite: string[]; layer: string;
-  node_id: number; pool_ip: string; pool_auto: boolean; ports: Port[]; queries_24h: number;
+  node_id: number; pool_ip: string; pool_auto: boolean; ports: Port[]; xray_outbound?: string; queries_24h: number;
 }
 interface Node { id: number; name: string; local: boolean; enabled: boolean; l7: boolean; l4: boolean; pool: string[]; cc: string; joined: boolean }
 interface Clash { row: number; mine: Port; theirs: Port; group: string; pool: string }
@@ -16,11 +16,13 @@ const kind = (d: string) => d.indexOf('regexp:') === 0 ? 're' : d.indexOf('*') >
 
 start(async () => {
   let groups: Group[] = [], nodes: Node[] = [], sites: { name: string; rules: number }[] = [];
+  let xrayOutbounds: { tag: string; name: string; enabled: boolean }[] = [];
   const nodeOf = (id: number) => nodes.find(n => n.id === id);
 
   function fwdHtml(g: Group): string {
     const n = nodeOf(g.node_id);
-    let h = '<span class="fwd">' + (n && !n.local && n.cc ? flag(n.cc) : icon('i-server', 'icon-14" style="color:var(--text-3)')) + esc(n ? (n.local ? 'This server' : n.name) : '?') + '</span>';
+    let h = '<span class="fwd">' + (n && !n.local && n.cc ? flag(n.cc) : icon('i-server', 'icon-14" style="color:var(--text-3)')) + esc(n ? (n.local ? 'This server' : n.name) : '?')
+      + (g.xray_outbound ? ' <span class="dtag sm" style="background:var(--accent-weak);color:var(--accent)">Xray: ' + esc(g.xray_outbound) + '</span>' : '') + '</span>';
     if (g.layer === 'L4') h += '<div class="fwd-sub" title="' + esc(g.ports.map(portText).join(', ')) + '"><b>' + esc(g.pool_ip) + '</b> · ' + g.ports.slice(0, 2).map(portText).join(', ') + (g.ports.length > 2 ? ' +' + (g.ports.length - 2) : '') + '</div>';
     return h;
   }
@@ -46,6 +48,7 @@ start(async () => {
   }
   await load();
   get<{ sites: { name: string; rules: number }[] }>('geo/sites').then(r => { sites = r.sites; }).catch(fail);
+  get<{ settings: { outbounds: { tag: string; name: string; enabled: boolean }[] } }>('xray').then(r => { xrayOutbounds = (r.settings && r.settings.outbounds) || []; }).catch(() => { /* optional */ });
   $('q').addEventListener('input', draw);
 
   // ---- editor ----
@@ -96,7 +99,19 @@ start(async () => {
     const c = nodeOf(cur);
     if (c && usable(c)) sel('f-fwd').value = String(cur);
     else { const f = nodes.find(usable); if (f) sel('f-fwd').value = String(f.id); }
+    drawXraySelect();
     checkL4();
+  }
+  function drawXraySelect(want?: string) {
+    const n = nodeOf(+sel('f-fwd').value);
+    const show = !!(n && n.local);
+    $('r-xray').hidden = !show;
+    if (!show) return;
+    const prev = want !== undefined ? want : sel('f-xray').value;
+    sel('f-xray').innerHTML = '<option value="">None (direct from this server)</option>'
+      + '<option value="auto">Xray · Auto (active / failover)</option>'
+      + xrayOutbounds.filter(o => o.enabled).map(o => '<option value="' + esc(o.tag) + '">Xray · ' + esc(o.name) + ' (' + esc(o.tag) + ')</option>').join('');
+    sel('f-xray').value = prev || '';
   }
   function drawPorts(bad: Record<number, string> = {}) {
     $('f-ports').innerHTML = ports.map((r, i) => {
@@ -163,7 +178,7 @@ start(async () => {
     $('f-check').innerHTML = html;
     save.disabled = !c.ok;
   }
-  sel('f-fwd').addEventListener('change', () => { poolPick = 'auto'; checkL4(); });
+  sel('f-fwd').addEventListener('change', () => { poolPick = 'auto'; drawXraySelect(); checkL4(); });
   sel('f-pool').addEventListener('change', () => { poolPick = sel('f-pool').value; checkL4(); });
 
   function fill(g: Group | null) {
@@ -180,13 +195,16 @@ start(async () => {
     if (g) sel('f-fwd').value = String(g.node_id);
     drawDoms(); drawGeo(); drawPorts();
     drawLayer();
+    drawXraySelect(g ? (g.xray_outbound || '') : '');
   }
   $('f-save').addEventListener('click', async () => {
     const pend = $<HTMLInputElement>('f-dom-q'); if (pend.value.trim()) pend.dispatchEvent(new Event('blur'));
+    const fwdNode = nodeOf(+sel('f-fwd').value);
     const body = {
       name: $<HTMLInputElement>('f-name').value, enabled: $<HTMLInputElement>('f-on').checked, domains: doms, geosite: geo, layer,
       node_id: +sel('f-fwd').value, pool_auto: poolPick === 'auto', pool_ip: poolPick === 'auto' ? '' : poolPick,
       ports: layer === 'L4' ? ports.filter(portOk).map(p => ({ proto: p.proto, from: +p.from, to: +(p.to || 0) })) : [],
+      xray_outbound: fwdNode && fwdNode.local ? sel('f-xray').value : '',
     };
     try {
       await (self ? put('groups/' + self.id, body) : post('groups', body));
