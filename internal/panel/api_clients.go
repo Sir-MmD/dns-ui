@@ -109,16 +109,18 @@ func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 	} else if c.AuthMaxIPs <= 0 {
 		c.AuthMaxIPs = 1
 	}
-	// the same IP may belong to one client only
+	// the same IP or CIDR range may belong to one client only
 	others, _ := w.p.DB.Clients()
 	for _, o := range others {
 		if o.ID == c.ID {
 			continue
 		}
-		for _, ip := range o.IPs {
-			if seen[ip] {
-				writeErr(rw, 400, ip+" already belongs to "+o.Name)
-				return
+		for _, mine := range c.IPs {
+			for _, ip := range o.IPs {
+				if store.ClientRulesOverlap(mine, ip) {
+					writeErr(rw, 400, mine+" overlaps "+ip+" on "+o.Name)
+					return
+				}
 			}
 		}
 	}
@@ -222,16 +224,17 @@ func (w *webServer) newClientAuthToken(rw http.ResponseWriter, r *http.Request) 
 		writeErr(rw, 404, "no such client")
 		return
 	}
-	secret, last4, err := w.p.DB.SetClientAuthToken(c.ID)
+	secret, last4, exp, err := w.p.DB.SetClientAuthToken(c.ID)
 	if err != nil {
 		writeErr(rw, 500, err.Error())
 		return
 	}
-	w.audit(r, "change", "Client auth token created", c.Name, "saved")
+	w.audit(r, "change", "Client auth invite created", c.Name, "saved")
 	writeJSON(rw, map[string]any{
-		"token": secret,
-		"last4": last4,
-		"url":   w.clientAuthURL(r, secret),
+		"token":   secret,
+		"last4":   last4,
+		"expires": exp,
+		"url":     w.clientAuthURL(r, secret),
 	})
 }
 
@@ -245,6 +248,7 @@ func (w *webServer) deleteClientAuthToken(rw http.ResponseWriter, r *http.Reques
 		writeErr(rw, 500, err.Error())
 		return
 	}
+	w.p.Rebuild()
 	w.audit(r, "change", "Client auth token revoked", c.Name, "saved")
 	writeJSON(rw, map[string]bool{"ok": true})
 }

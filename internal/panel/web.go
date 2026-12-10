@@ -226,6 +226,12 @@ func securityHeaders(h http.Handler) http.Handler {
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("Referrer-Policy", "no-referrer")
+		hd.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
+		hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if r.TLS != nil {
+			hd.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		h.ServeHTTP(rw, r)
 	})
 }
@@ -616,6 +622,7 @@ func writeJSON(rw http.ResponseWriter, v any) {
 
 func writeErr(rw http.ResponseWriter, code int, msg string) {
 	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
 	rw.WriteHeader(code)
 	json.NewEncoder(rw).Encode(map[string]string{"error": msg})
 }

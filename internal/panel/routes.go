@@ -212,8 +212,8 @@ func (w *webServer) routes() []route {
 		{Method: "PATCH", Path: "/clients/{id}", Group: "Clients", Title: "Turn a client on or off", Auth: admin, Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: clientJSON, h: w.toggleClient},
 		{Method: "DELETE", Path: "/clients/{id}", Group: "Clients", Title: "Delete a client", Auth: admin, Desc: "Its IPs can no longer use the resolver.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClient},
 		{Method: "POST", Path: "/clients/{id}/reset", Group: "Clients", Title: "Reset usage", Auth: admin, Desc: "Sets the client's used data to zero and starts a new period.", Params: []param{idParam}, Returns: clientJSON, h: w.resetClient},
-		{Method: "POST", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Generate self-auth token", Auth: admin, Desc: "Generates a per-client secret token and PWA portal link so the client can authorize their own dynamic IP. Shown once.", Params: []param{idParam}, Returns: `{"token": "dauth_…", "last4": "x9Qa", "url": "https://panel.example.com:2053/auth/#t=dauth_…"}`, h: w.newClientAuthToken},
-		{Method: "DELETE", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Revoke self-auth token", Auth: admin, Desc: "Revokes the client's self-registration token and turns self-auth off.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClientAuthToken},
+		{Method: "POST", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Generate self-auth invite", Auth: admin, Desc: "Generates a one-time 30-minute enrollment token and PWA portal link so a client device can enroll an HttpOnly cookie session. Shown once.", Params: []param{idParam}, Returns: `{"token": "dauth_…", "last4": "x9Qa", "expires": 1796561400, "url": "https://panel.example.com:2053/auth/#t=dauth_…"}`, h: w.newClientAuthToken},
+		{Method: "DELETE", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Revoke self-auth access", Auth: admin, Desc: "Revokes the client's enrollment invite, browser sessions, and self-registered dynamic IPs while preserving admin static IPs.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClientAuthToken},
 
 		// ---- client self-registration portal ----
 		{Method: "GET", Path: "/client-auth/info", Group: "Client Auth", Title: "Portal info", Auth: public, Desc: "Returns portal title, detected client IP, country and whitelist status.", Returns: `{"enabled": true, "title": "DNS-UI Access", "detected_ip": "198.51.100.7", "detected_cc": "IR", "allow_manual_ip": false, "whitelist": true}`, h: w.clientAuthInfo},
@@ -289,9 +289,10 @@ func (w *webServer) routes() []route {
 			[]param{
 				p("enabled", "body", "boolean", false, ""), p("path", "body", "string", false, "public URL path (default /auth)"),
 				p("title", "body", "string", false, "portal and PWA title"), p("dns_server_ip", "body", "string", false, "optional DNS IP override shown to clients"),
-				p("allow_manual_ip", "body", "boolean", false, "allow typing a custom IP"), p("trust_proxy", "body", "boolean", false, "read CF-Connecting-IP / X-Forwarded-For"),
+				p("allow_manual_ip", "body", "boolean", false, "allow typing a custom IP"), p("trust_proxy", "body", "boolean", false, "read CF-Connecting-IP / X-Forwarded-For from a loopback or private proxy peer"),
+				p("require_https", "body", "boolean", false, "require HTTPS for client IP registration (default true)"),
 				p("cooldown_sec", "body", "integer", false, "minimum seconds between IP updates per client"),
-			}, `{"enabled": true, "path": "/auth", "title": "DNS-UI Access", "allow_manual_ip": false, "trust_proxy": false, "cooldown_sec": 5}`),
+			}, `{"enabled": true, "path": "/auth", "title": "DNS-UI Access", "allow_manual_ip": false, "trust_proxy": false, "require_https": true, "cooldown_sec": 5}`),
 		section("update", "Update settings", "", []param{p("nodes_too", "body", "boolean", false, "update the nodes after the panel"), p("check_daily", "body", "boolean", false, "look for a new release every day")}, `{"nodes_too": true, "check_daily": true}`),
 
 		// ---- DNS server ----
@@ -318,9 +319,9 @@ func (w *webServer) routes() []route {
 		{Method: "GET", Path: "/tokens", Group: "API tokens", Title: "List tokens", Auth: admin, Desc: "Only the last 4 characters of each token are kept.",
 			Returns: `[{"id": 1, "name": "billing", "last4": "x9Qa", "created": 1796500000, "last_used": 1796559600, "expires": 0}]`, h: w.listTokens},
 		{Method: "POST", Path: "/tokens", Group: "API tokens", Title: "New token", Auth: admin, Desc: "The secret is shown in this answer only.",
-			Params:  []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end"), p("scope", "body", "string", false, `"" for full REST + MCP access, or "mcp" for MCP only`)},
-			Body:    `{"name": "billing", "days": 365, "scope": ""}`,
-			Returns: `{"token": {"id": 2, "name": "billing", "last4": "x9Qa", "created": 1796559600, "last_used": 0, "expires": 1828095600}, "secret": "dns-ui_…"}`, h: w.newToken},
+			Params:  []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end"), p("scope", "body", "string", false, `"" for REST API only, "mcp_ro" for MCP read-only, or "mcp" for MCP read & write`)},
+			Body:    `{"name": "mcp-ro", "days": 90, "scope": "mcp_ro"}`,
+			Returns: `{"token": {"id": 2, "name": "mcp-ro", "scope": "mcp_ro", "last4": "x9Qa", "created": 1796559600, "last_used": 0, "expires": 1828095600}, "secret": "dns-ui_…"}`, h: w.newToken},
 		{Method: "DELETE", Path: "/tokens/{id}", Group: "API tokens", Title: "Revoke a token", Auth: admin, Params: []param{idParam}, Returns: okJSON, h: w.deleteToken},
 
 		// ---- update ----

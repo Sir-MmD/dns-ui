@@ -145,4 +145,22 @@ func TestParseOutboundJSONAndBuildConfig(t *testing.T) {
 	if _, hasAuto := settings["autoSystemRoutingTable"]; hasAuto {
 		t.Fatal("must not set autoSystemRoutingTable")
 	}
+
+	// Security checks: reject arbitrary binary path override, reject disallowed outbound protocols,
+	// and fail closed on non-TUN / invalid interface checks.
+	xcBadBin := xc
+	xcBadBin.Binary = "/tmp/evil"
+	if err := Normalize(&xcBadBin, 2); err == nil {
+		t.Fatal("expected Normalize to reject custom Binary override")
+	}
+	for _, proto := range []string{"freedom", "blackhole", "dns", "loopback"} {
+		if _, err := ParseOutboundJSON(`{"protocol":"` + proto + `"}`); err == nil {
+			t.Fatalf("expected ParseOutboundJSON to reject protocol %q", proto)
+		}
+	}
+	for _, nonTun := range []string{"", "lo", "../etc", "eth0"} {
+		if ifaceExistsAndUp(nonTun) {
+			t.Fatalf("expected ifaceExistsAndUp(%q) == false", nonTun)
+		}
+	}
 }

@@ -96,6 +96,7 @@ type ClientAuth struct {
 	DNSServerIP   string `json:"dns_server_ip"`
 	AllowManualIP bool   `json:"allow_manual_ip"`
 	TrustProxy    bool   `json:"trust_proxy"`
+	RequireHTTPS  bool   `json:"require_https"`
 	CooldownSec   int    `json:"cooldown_sec"`
 }
 
@@ -140,10 +141,10 @@ func DefaultTelegram() Telegram {
 
 func DefaultAPI() API { return API{Enabled: true} }
 
-func DefaultMCP() MCP { return MCP{Enabled: true, ReadOnly: false} }
+func DefaultMCP() MCP { return MCP{Enabled: false, ReadOnly: true} }
 
 func DefaultClientAuth() ClientAuth {
-	return ClientAuth{Enabled: true, Path: "/auth", Title: "DNS-UI Access", CooldownSec: 5}
+	return ClientAuth{Enabled: true, Path: "/auth", Title: "DNS-UI Access", RequireHTTPS: true, CooldownSec: 5}
 }
 
 func DefaultUpdate() Update { return Update{NodesToo: true, CheckDaily: true} }

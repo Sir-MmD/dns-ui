@@ -98,6 +98,7 @@ var migrations = []string{
 	`ALTER TABLE clients ADD COLUMN auth_enabled INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE clients ADD COLUMN auth_token_hash TEXT NOT NULL DEFAULT '';
 	ALTER TABLE clients ADD COLUMN auth_last4 TEXT NOT NULL DEFAULT '';
+	ALTER TABLE clients ADD COLUMN auth_token_expires INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE clients ADD COLUMN auth_max_ips INTEGER NOT NULL DEFAULT 1;
 	ALTER TABLE clients ADD COLUMN auth_last_seen INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE clients ADD COLUMN auth_ips TEXT NOT NULL DEFAULT '[]';

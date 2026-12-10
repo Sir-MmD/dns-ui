@@ -39,7 +39,7 @@ function flagImg(cc: string): string {
 
 async function req<T>(path: string, body?: unknown): Promise<T> {
   const init: RequestInit = body !== undefined
-    ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-DNS-UI': '1' }, body: JSON.stringify(body) }
     : { method: 'GET', credentials: 'same-origin' };
   const r = await fetch(path, init);
   const txt = await r.text();

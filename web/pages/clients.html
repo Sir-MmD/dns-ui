@@ -83,7 +83,7 @@
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ca-t" style="max-width:500px">
     <div class="dialog-head"><h2 id="ca-t">Client Auth Link</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
     <div class="dialog-body">
-      <div class="hint" style="margin-bottom:10px">Share this personal link or token with the user. They can open it on any browser or install it as a PWA to update their IP with one tap. Shown once; generating a new link replaces any previous token.</div>
+      <div class="hint" style="margin-bottom:10px">Share this one-time 30-minute invite link with the user. Opening it enrolls an <span class="mono">HttpOnly</span> browser session (or installable PWA) without invalidating already-enrolled devices. Revoking clears all active sessions and dynamic IPs while keeping static IPs.</div>
       <div class="frow"><label>Status</label><div id="ca-st" class="mono" style="padding-top:6px;font-size:12.5px"></div></div>
       <div class="frow" id="ca-url-row" hidden><label>Portal link</label><div><div class="code"><span id="ca-url" style="word-break:break-all"></span><button class="copy" id="ca-copy-url" aria-label="Copy link"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div></div></div>
       <div class="frow" id="ca-tok-row" hidden><label>Token</label><div><div class="code"><span id="ca-tok"></span><button class="copy" id="ca-copy-tok" aria-label="Copy token"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div></div></div>

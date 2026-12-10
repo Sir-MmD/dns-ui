@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -21,44 +22,145 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
+const mcpIPKey ctxKey = 2
+
+func (w *webServer) mcpAudit(ctx context.Context, kind, event, details, result string) {
+	ip, _ := ctx.Value(mcpIPKey).(netip.Addr)
+	from := ""
+	if ip.IsValid() {
+		from = ip.String()
+	}
+	w.p.DB.Audit(store.AuditEntry{Kind: kind, Event: event, Details: details, IP: from, CC: w.p.Country(ip), Result: result})
+}
+
+func redactXray(xc *store.XrayConf) map[string]any {
+	if xc == nil {
+		return nil
+	}
+	return map[string]any{
+		"mode":         xc.Mode,
+		"iface":        xc.Iface,
+		"address":      xc.Address,
+		"mtu":          xc.MTU,
+		"table":        xc.Table,
+		"mark":         xc.Mark,
+		"sniffing":     xc.Sniffing,
+		"has_outbound": xc.OutboundURI != "" || xc.OutboundJSON != "",
+	}
+}
+
+func redactNode(n *store.Node) *store.Node {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	if n.Xray != nil {
+		xc := *n.Xray
+		xc.Binary = ""
+		xc.OutboundURI = ""
+		xc.OutboundJSON = ""
+		cp.Xray = &xc
+	}
+	return &cp
+}
+
+func redactGeneral(g config.General) config.General {
+	if g.Path != "" && g.Path != "/" {
+		g.Path = "[redacted]"
+	}
+	return g
+}
+
+func redactSSL(s config.SSL) config.SSL {
+	s.CFToken = mask(s.CFToken)
+	s.CertPath = ""
+	s.KeyPath = ""
+	return s
+}
+
+func slicePage[T any](items []T, raw json.RawMessage) ([]T, int, error) {
+	var in struct {
+		Offset int `json:"offset"`
+		Limit  int `json:"limit"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, 0, err
+		}
+	}
+	if in.Offset < 0 || in.Limit < 0 || in.Limit > 200 {
+		return nil, 0, errors.New("offset must be >= 0 and limit must be between 1 and 200")
+	}
+	limit := in.Limit
+	if limit == 0 {
+		limit = 200
+	}
+	start := min(in.Offset, len(items))
+	end := min(start+limit, len(items))
+	next := 0
+	if end < len(items) {
+		next = end
+	}
+	return items[start:end], next, nil
+}
+
 func (w *webServer) mcpHandler() http.HandlerFunc {
 	srv := w.mcpServer()
 	cop := http.NewCrossOriginProtection()
 	h := cop.Handler(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Cache-Control", "no-store")
 		if !config.LoadMCP(w.p.DB).Enabled {
 			writeErr(rw, http.StatusForbidden, "the MCP server is turned off in Settings > API")
 			return
 		}
+		ip := clientIP(r)
 		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 			if !config.LoadAPI(w.p.DB).Enabled {
 				writeErr(rw, http.StatusForbidden, "the API is turned off in Settings > API")
 				return
 			}
-			tok := strings.TrimPrefix(auth, "Bearer ")
-			if !w.p.DB.CheckTokenScope(tok, store.TokenScopeMCP) {
-				rw.Header().Set("WWW-Authenticate", "Bearer")
-				writeErr(rw, http.StatusUnauthorized, "invalid token")
+			key := "mcp|" + tryKey(ip)
+			attempt, allowed := w.try(key)
+			if !allowed {
+				writeErr(rw, http.StatusTooManyRequests, "too many failed MCP token attempts; try again later")
 				return
 			}
+			tok := strings.TrimPrefix(auth, "Bearer ")
+			scope, ok := w.p.DB.CheckTokenMCP(tok)
+			if !ok {
+				w.tryFailed(key, attempt)
+				w.p.DB.Audit(store.AuditEntry{Kind: "login", Event: "MCP token refused", IP: ip.String(), CC: w.p.Country(ip), Result: "failed"})
+				rw.Header().Set("WWW-Authenticate", "Bearer")
+				writeErr(rw, http.StatusUnauthorized, "invalid or insufficient token (use an MCP-scoped token)")
+				return
+			}
+			w.tryOK(key)
 			a, err := w.p.DB.FirstAdmin()
 			if err != nil {
 				writeErr(rw, http.StatusInternalServerError, "no admin")
 				return
 			}
-			srv.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), adminKey, a.ID)))
+			ctx := context.WithValue(r.Context(), adminKey, a.ID)
+			ctx = context.WithValue(ctx, mcpIPKey, ip)
+			if scope == store.TokenScopeMCPRo {
+				ctx = mcp.WithReadOnly(ctx)
+			}
+			srv.ServeHTTP(rw, r.WithContext(ctx))
 			return
 		}
 		id, ok := w.session(r)
 		if !ok {
 			rw.Header().Set("WWW-Authenticate", "Bearer")
-			writeErr(rw, http.StatusUnauthorized, "sign in first")
+			writeErr(rw, http.StatusUnauthorized, "sign in first or send an MCP bearer token")
 			return
 		}
 		if r.Method != http.MethodGet && r.Header.Get("X-DNS-UI") != "1" {
 			writeErr(rw, http.StatusForbidden, "missing request header")
 			return
 		}
-		srv.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), adminKey, id)))
+		ctx := context.WithValue(r.Context(), adminKey, id)
+		ctx = context.WithValue(ctx, mcpIPKey, ip)
+		srv.ServeHTTP(rw, r.WithContext(ctx))
 	}))
 	return h.ServeHTTP
 }
@@ -177,10 +279,18 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "list_groups",
-		Description: "List all DNS routing groups in evaluation order.",
-		InputSchema: objSchema(nil),
-	}, true, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		return w.p.DB.Groups()
+		Description: "List DNS routing groups in evaluation order (optional offset/limit, max 200).",
+		InputSchema: objSchema(map[string]any{
+			"offset": map[string]any{"type": "integer", "description": "Zero-based offset"},
+			"limit":  map[string]any{"type": "integer", "description": "Max groups to return (1-200, default 200)"},
+		}),
+	}, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		gs, err := w.p.DB.Groups()
+		if err != nil {
+			return nil, err
+		}
+		page, _, err := slicePage(gs, raw)
+		return page, err
 	})
 
 	s.RegisterTool(mcp.Tool{
@@ -239,10 +349,17 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "list_nodes",
-		Description: "List all nodes (panel, remote mTLS nodes, and local Xray-Core TUN nodes) with live status.",
-		InputSchema: objSchema(nil),
-	}, true, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		Description: "List forwarding nodes and Xray-Core TUN tunnels with live status (outbound credentials redacted).",
+		InputSchema: objSchema(map[string]any{
+			"offset": map[string]any{"type": "integer", "description": "Zero-based offset"},
+			"limit":  map[string]any{"type": "integer", "description": "Max nodes to return (1-200, default 200)"},
+		}),
+	}, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		nodes, err := w.p.DB.Nodes()
+		if err != nil {
+			return nil, err
+		}
+		nodes, _, err = slicePage(nodes, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -250,10 +367,11 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 		tr := w.traffic24h()
 		out := make([]nodeOut, 0, len(nodes))
 		for _, n := range nodes {
+			rn := redactNode(n)
 			if w.p.nodes != nil {
-				out = append(out, w.nodeView(n, groups, tr))
+				out = append(out, w.nodeView(rn, groups, tr))
 			} else {
-				out = append(out, nodeOut{Node: n, Traffic: tr[n.ID], PoolUse: map[string][]poolUse{}, Detected: []string{}})
+				out = append(out, nodeOut{Node: rn, Traffic: tr[n.ID], PoolUse: map[string][]poolUse{}, Detected: []string{}})
 			}
 		}
 		return out, nil
@@ -261,23 +379,23 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "get_xray_status",
-		Description: "Check installed Xray-Core binary and status of all configured Xray TUN tunnel nodes.",
+		Description: "Check installed Xray-Core binary and status of configured Xray TUN tunnel nodes (secrets redacted).",
 		InputSchema: objSchema(nil),
 	}, true, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		bin, ver, berr := xray.FindBinary("")
+		_, ver, berr := xray.FindBinary("")
 		nodes, _ := w.p.DB.Nodes()
 		tunnels := []map[string]any{}
 		for _, n := range nodes {
 			if !n.IsXray() {
 				continue
 			}
-			item := map[string]any{"id": n.ID, "name": n.Name, "enabled": n.Enabled, "xray": n.Xray}
+			item := map[string]any{"id": n.ID, "name": n.Name, "enabled": n.Enabled, "xray": redactXray(n.Xray)}
 			if w.p.xray != nil {
 				item["status"] = w.p.xray.Status(n.ID)
 			}
 			tunnels = append(tunnels, item)
 		}
-		res := map[string]any{"installed": berr == nil, "binary": bin, "version": ver, "tunnels": tunnels}
+		res := map[string]any{"installed": berr == nil, "version": ver, "tunnels": tunnels}
 		if berr != nil {
 			res["error"] = berr.Error()
 		}
@@ -286,10 +404,17 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "list_clients",
-		Description: "List whitelisted clients with their authorized IPs, usage, limits, and self-auth status.",
-		InputSchema: objSchema(nil),
-	}, true, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		Description: "List whitelisted clients with their authorized IPs, usage, limits, and self-auth status (optional offset/limit).",
+		InputSchema: objSchema(map[string]any{
+			"offset": map[string]any{"type": "integer", "description": "Zero-based offset"},
+			"limit":  map[string]any{"type": "integer", "description": "Max clients to return (1-200, default 200)"},
+		}),
+	}, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		cs, err := w.p.DB.Clients()
+		if err != nil {
+			return nil, err
+		}
+		cs, _, err = slicePage(cs, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -345,16 +470,15 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "get_settings",
-		Description: "Read current panel settings (secrets masked).",
+		Description: "Read current panel settings (secrets and secret panel path redacted).",
 		InputSchema: objSchema(nil),
 	}, true, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		ssl := config.LoadSSL(w.p.DB)
-		ssl.CFToken = mask(ssl.CFToken)
+		ssl := redactSSL(config.LoadSSL(w.p.DB))
 		tg := config.LoadTelegram(w.p.DB)
 		tg.Token = mask(tg.Token)
 		tg.BackupPassword = mask(tg.BackupPassword)
 		return map[string]any{
-			"general":     config.LoadGeneral(w.p.DB),
+			"general":     redactGeneral(config.LoadGeneral(w.p.DB)),
 			"ssl":         ssl,
 			"dns":         config.LoadDNS(w.p.DB),
 			"geo":         config.LoadGeo(w.p.DB),
@@ -393,7 +517,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "DNS group added (MCP)", Details: g.Name + ", " + g.Layer, Result: "saved"})
+		w.mcpAudit(ctx, "change", "DNS group added (MCP)", g.Name+", "+g.Layer, "saved")
 		return g, nil
 	})
 
@@ -436,7 +560,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "DNS group changed (MCP)", Details: g.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "DNS group changed (MCP)", g.Name, "saved")
 		return g, nil
 	})
 
@@ -464,7 +588,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "DNS group toggled (MCP)", Details: fmt.Sprintf("%s: %v", g.Name, in.Enabled), Result: "saved"})
+		w.mcpAudit(ctx, "change", "DNS group toggled (MCP)", fmt.Sprintf("%s: %v", g.Name, in.Enabled), "saved")
 		return g, nil
 	})
 
@@ -487,7 +611,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "DNS group deleted (MCP)", Details: g.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "DNS group deleted (MCP)", g.Name, "saved")
 		return map[string]bool{"ok": true}, nil
 	})
 
@@ -515,7 +639,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "node", Event: "Node toggled (MCP)", Details: fmt.Sprintf("%s: %v", n.Name, in.Enabled), Result: "saved"})
+		w.mcpAudit(ctx, "node", "Node toggled (MCP)", fmt.Sprintf("%s: %v", n.Name, in.Enabled), "saved")
 		return map[string]bool{"ok": true}, nil
 	})
 
@@ -561,7 +685,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "Client added (MCP)", Details: c.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "Client added (MCP)", c.Name, "saved")
 		return w.clientView(&c), nil
 	})
 
@@ -608,7 +732,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "Client changed (MCP)", Details: c.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "Client changed (MCP)", c.Name, "saved")
 		return w.clientView(c), nil
 	})
 
@@ -658,7 +782,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, err
 		}
 		w.p.Rebuild()
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "Client deleted (MCP)", Details: c.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "Client deleted (MCP)", c.Name, "saved")
 		return map[string]bool{"ok": true}, nil
 	})
 
@@ -686,7 +810,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 
 	s.RegisterTool(mcp.Tool{
 		Name:        "generate_client_auth_token",
-		Description: "Generate a one-time Self-Auth PWA token and portal URL for a client.",
+		Description: "Generate a one-time 30-minute Self-Auth PWA invite link and token for a client.",
 		InputSchema: objSchema(map[string]any{"id": map[string]any{"type": "integer"}}, "id"),
 	}, false, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var in struct {
@@ -695,20 +819,27 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
+		if !config.LoadGeneral(w.p.DB).Whitelist {
+			return nil, errors.New("turn on whitelist mode first")
+		}
 		c, err := w.p.DB.Client(in.ID)
 		if err != nil {
 			return nil, errors.New("no such client")
 		}
-		secret, last4, err := w.p.DB.SetClientAuthToken(c.ID)
+		if !c.Enabled || clientBlocked(c) {
+			return nil, errors.New("enable this client and check its expiry date first")
+		}
+		secret, last4, exp, err := w.p.DB.SetClientAuthToken(c.ID)
 		if err != nil {
 			return nil, err
 		}
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "Client auth token created (MCP)", Details: c.Name, Result: "saved"})
+		w.mcpAudit(ctx, "change", "Client auth invite created (MCP)", c.Name, "saved")
 		return map[string]any{
-			"client": c.Name,
-			"token":  secret,
-			"last4":  last4,
-			"url":    w.clientAuthURL(nil, secret),
+			"client":  c.Name,
+			"token":   secret,
+			"last4":   last4,
+			"expires": exp,
+			"url":     w.clientAuthURL(nil, secret),
 		}, nil
 	})
 
@@ -742,7 +873,7 @@ func (w *webServer) registerMCPTools(s *mcp.Server) {
 			return nil, errors.New("action must be start, stop, or restart")
 		}
 		_ = w.p.DB.PutJSON(config.KeyDNS, cfg)
-		w.p.DB.Audit(store.AuditEntry{Kind: "change", Event: "DNS server " + in.Action + " (MCP)", Result: "ok"})
+		w.mcpAudit(ctx, "change", "DNS server "+in.Action+" (MCP)", "", "ok")
 		running, since, _ := w.p.DNS.Running()
 		return map[string]any{"running": running, "since": since.Unix(), "stopped": cfg.Stopped}, nil
 	})
@@ -762,12 +893,44 @@ func (w *webServer) registerMCPResources(s *mcp.Server) {
 	jsonRes("dns-ui://status", "Panel Status", "Current panel version, whitelist state, and server summary", func() (any, error) {
 		return map[string]any{"version": version.Version, "whitelist": config.LoadGeneral(w.p.DB).Whitelist, "time": time.Now().Unix()}, nil
 	})
-	jsonRes("dns-ui://groups", "DNS Groups", "Configured DNS routing groups", func() (any, error) { return w.p.DB.Groups() })
-	jsonRes("dns-ui://nodes", "Nodes", "Configured forwarding nodes and Xray TUN tunnels", func() (any, error) { return w.p.DB.Nodes() })
-	jsonRes("dns-ui://clients", "Clients", "Whitelisted clients", func() (any, error) { return w.p.DB.Clients() })
-	jsonRes("dns-ui://settings", "Settings", "Panel settings (non-secret)", func() (any, error) {
+	jsonRes("dns-ui://groups", "DNS Groups", "Configured DNS routing groups (up to 200)", func() (any, error) {
+		gs, err := w.p.DB.Groups()
+		if err != nil || len(gs) <= 200 {
+			return gs, err
+		}
+		return gs[:200], nil
+	})
+	jsonRes("dns-ui://nodes", "Nodes", "Configured forwarding nodes and Xray TUN tunnels (outbound secrets redacted)", func() (any, error) {
+		nodes, err := w.p.DB.Nodes()
+		if err != nil {
+			return nil, err
+		}
+		if len(nodes) > 200 {
+			nodes = nodes[:200]
+		}
+		out := make([]*store.Node, 0, len(nodes))
+		for _, n := range nodes {
+			out = append(out, redactNode(n))
+		}
+		return out, nil
+	})
+	jsonRes("dns-ui://clients", "Clients", "Whitelisted clients (up to 200)", func() (any, error) {
+		cs, err := w.p.DB.Clients()
+		if err != nil {
+			return nil, err
+		}
+		if len(cs) > 200 {
+			cs = cs[:200]
+		}
+		out := make([]clientOut, 0, len(cs))
+		for _, c := range cs {
+			out = append(out, w.clientView(c))
+		}
+		return out, nil
+	})
+	jsonRes("dns-ui://settings", "Settings", "Panel settings (secrets and admin path redacted)", func() (any, error) {
 		return map[string]any{
-			"general":     config.LoadGeneral(w.p.DB),
+			"general":     redactGeneral(config.LoadGeneral(w.p.DB)),
 			"dns":         config.LoadDNS(w.p.DB),
 			"api":         config.LoadAPI(w.p.DB),
 			"mcp":         config.LoadMCP(w.p.DB),

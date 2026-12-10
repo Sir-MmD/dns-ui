@@ -59,10 +59,21 @@ func TestRulesetDirectAndTunnel(t *testing.T) {
 		`ct mark 0x0d5f0005 ct direction reply iifname "xray5" meta iifkind "tun" return`,
 		`ct mark & 0xffff0000 == 0x0d5f0000 meta oifkind "tun" masquerade`,
 		`ct direction original ct status dnat ct mark & 0xffff0000 == 0x0d5f0000 meta mark set ct mark`,
+		`ct mark 0x0d5e0002 drop`,
 	} {
 		if !strings.Contains(ms, want) {
 			t.Fatalf("missing %q in mixed ruleset:\n%s", want, ms)
 		}
+	}
+
+	// TUN-only config must omit direct masquerade and drop stale 0x0d5e0000 flows.
+	tunOnlyCfg := Config{Groups: []GroupConf{mixedCfg.Groups[1]}}
+	ts, _ := ruleset(tunOnlyCfg)
+	if strings.Contains(ts, "ct mark & 0xffff0000 == 0x0d5e0000 masquerade") {
+		t.Fatalf("TUN-only ruleset should not include direct masquerade:\n%s", ts)
+	}
+	if !strings.Contains(ts, "ct mark & 0xffff0000 == 0x0d5e0000 drop") {
+		t.Fatalf("TUN-only ruleset must drop stale direct flows:\n%s", ts)
 	}
 }
 
@@ -79,5 +90,9 @@ func TestValidTUNName(t *testing.T) {
 	}
 	if err := VerifyTUN("nonexistent_tun99"); err == nil {
 		t.Fatal("expected VerifyTUN error for missing interface")
+	}
+	// tunnelSocketControl must fail closed even if iface is empty
+	if err := tunnelSocketControl("", 0x0d5f0001)("tcp4", "1.1.1.1:443", nil); err == nil {
+		t.Fatal("expected tunnelSocketControl to fail closed when iface is empty")
 	}
 }

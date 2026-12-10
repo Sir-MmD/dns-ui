@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -12,6 +13,27 @@ import (
 	"sync"
 	"time"
 )
+
+// MaxRequestBodyBytes caps incoming JSON-RPC POST bodies on the MCP endpoint (64 KiB).
+const (
+	MaxRequestBodyBytes = 64 << 10
+	maxSessions         = 1024
+)
+
+type ctxKey int
+
+const roCtxKey ctxKey = 1
+
+// WithReadOnly returns a context that forces read-only enforcement for this request
+// (hiding mutating tools and blocking mutating calls regardless of global settings).
+func WithReadOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roCtxKey, true)
+}
+
+func isContextReadOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(roCtxKey).(bool)
+	return v
+}
 
 type ToolFunc func(ctx context.Context, args json.RawMessage) (any, error)
 type ResourceFunc func(ctx context.Context) (string, string, error)
@@ -113,6 +135,19 @@ func (s *Server) newSession() string {
 			delete(s.sessions, k)
 		}
 	}
+	for len(s.sessions) >= maxSessions {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range s.sessions {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey, oldestExp = k, exp
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.sessions, oldestKey)
+	}
 	s.sessions[id] = now.Add(24 * time.Hour)
 	s.sessMu.Unlock()
 	return id
@@ -141,8 +176,14 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	r.Body = http.MaxBytesReader(rw, r.Body, MaxRequestBodyBytes)
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeRPC(rw, http.StatusRequestEntityTooLarge, Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &RPCError{Code: CodeInvalidRequest, Message: "request body too large"}})
+			return
+		}
 		writeRPC(rw, http.StatusBadRequest, Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &RPCError{Code: CodeParseError, Message: err.Error()}})
 		return
 	}
@@ -204,9 +245,13 @@ func (s *Server) dispatch(ctx context.Context, req Request) (Response, string) {
 		return resp, ""
 
 	case "tools/list":
+		ro := s.isReadOnly() || isContextReadOnly(ctx)
 		s.mu.RLock()
 		list := make([]Tool, 0, len(s.tools))
 		for _, t := range s.tools {
+			if ro && !t.readOnly {
+				continue
+			}
 			list = append(list, t.def)
 		}
 		s.mu.RUnlock()
@@ -230,8 +275,8 @@ func (s *Server) dispatch(ctx context.Context, req Request) (Response, string) {
 			resp.Error = &RPCError{Code: CodeMethodNotFound, Message: "unknown tool: " + in.Name}
 			return resp, ""
 		}
-		if !t.readOnly && s.isReadOnly() {
-			resp.Result = ErrResult("MCP server is in read-only mode; mutating tools are disabled")
+		if !t.readOnly && (s.isReadOnly() || isContextReadOnly(ctx)) {
+			resp.Result = ErrResult("MCP access is read-only; mutating tools are disabled")
 			return resp, ""
 		}
 		args := in.Arguments

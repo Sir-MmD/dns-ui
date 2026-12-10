@@ -108,7 +108,7 @@
           <div><label class="hint" for="nx-json" style="display:block;margin-bottom:3px">Or custom Xray outbound JSON (overrides link)</label><textarea class="input mono" id="nx-json" rows="3" placeholder='{"protocol":"vless","settings":{...}}' spellcheck="false"></textarea></div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <label class="checks" style="padding:0"><input type="checkbox" id="nx-sniff" checked><span>Enable TLS/HTTP sniffing on TUN</span></label>
-            <input class="input mono" id="nx-bin" placeholder="xray binary path (optional)" style="max-width:220px">
+            <span class="hint">Uses host <span class="mono">xray</span> binary (<span class="mono">DNS_UI_XRAY_BIN</span>)</span>
           </div>
         </div>
       </div></div>

@@ -76,6 +76,9 @@ func Normalize(c *store.XrayConf, nodeID int64) error {
 		return errors.New("xray mode must be managed or external")
 	}
 	c.Binary = strings.TrimSpace(c.Binary)
+	if c.Binary != "" {
+		return errors.New("custom xray binary path cannot be set via API; configure DNS_UI_XRAY_BIN on the host instead")
+	}
 	c.Iface = strings.TrimSpace(c.Iface)
 	if c.Iface == "" {
 		c.Iface = DefaultIface(nodeID)
@@ -152,9 +155,16 @@ func ParseOutboundJSON(raw string) (map[string]any, error) {
 		return nil, fmt.Errorf("invalid outbound JSON: %w", err)
 	}
 	proto, _ := ob["protocol"].(string)
-	if strings.TrimSpace(proto) == "" {
+	proto = strings.ToLower(strings.TrimSpace(proto))
+	if proto == "" {
 		return nil, errors.New("outbound JSON must have a \"protocol\" field")
 	}
+	switch proto {
+	case "vless", "vmess", "trojan", "shadowsocks", "socks", "http", "wireguard":
+	default:
+		return nil, fmt.Errorf("outbound protocol %q is not allowed (use vless, vmess, trojan, shadowsocks, socks, http, or wireguard)", proto)
+	}
+	ob["protocol"] = proto
 	ob["tag"] = "proxy"
 	ensureBypassMark(ob)
 	return ob, nil

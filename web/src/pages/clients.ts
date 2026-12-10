@@ -74,13 +74,13 @@ start(async st => {
   }
   async function generateAuthLink(c: Client) {
     try {
-      const r = await post<{ token: string; last4: string; url: string }>('clients/' + c.id + '/auth-token');
+      const r = await post<{ token: string; last4: string; expires?: number; url: string }>('clients/' + c.id + '/auth-token');
       $('ca-url').textContent = r.url; $('ca-url-row').hidden = false;
       $('ca-tok').textContent = r.token; $('ca-tok-row').hidden = false;
-      $('ca-st').textContent = 'Active token: dauth_••••' + r.last4;
+      $('ca-st').textContent = 'One-time invite active (30 min): dauth_••••' + r.last4;
       $('ca-revoke').hidden = false;
       await load();
-      toast('Client auth link generated');
+      toast('Client auth invite generated');
     } catch (er) { fail(er); }
   }
   $('ca-gen').addEventListener('click', () => { if (authClient) generateAuthLink(authClient); });

@@ -85,6 +85,8 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 	b.WriteString("\tset acct_down { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 2h; }\n")
 	var rules []string
 	tunSeen := map[uint32]string{}
+	var tunGroupIDs []int64
+	hasDirect := false
 	ids := make([]int, 0)
 	for _, g := range cfg.Groups {
 		if g.Layer != "L4" || g.Pool == "" || len(g.Ports) == 0 {
@@ -101,6 +103,9 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 		if g.Tunnel != nil && g.Tunnel.Mark != 0 && ValidTUNName(g.Tunnel.Iface) {
 			mark = g.Tunnel.Mark
 			tunSeen[mark] = g.Tunnel.Iface
+			tunGroupIDs = append(tunGroupIDs, g.ID)
+		} else {
+			hasDirect = true
 		}
 		byProto := map[string][]string{}
 		for _, p := range g.Ports {
@@ -123,6 +128,7 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 		}
 	}
 	sort.Ints(ids)
+	sort.Slice(tunGroupIDs, func(i, j int) bool { return tunGroupIDs[i] < tunGroupIDs[j] })
 	var tunSpecs []tunRuleSpec
 	for m, iface := range tunSeen {
 		tunSpecs = append(tunSpecs, tunRuleSpec{mark: m, iface: iface})
@@ -151,8 +157,10 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 	// DNAT must never deliver a tunneled client packet to a local service on the host.
 	fmt.Fprintf(&b, "\tchain l4_input {\n\t\ttype filter hook input priority filter; policy accept;\n"+
 		"\t\tct mark & 0x%08x == 0x%08x ct direction original ct status dnat drop\n\t}\n", markMask, tunMarkBase)
-	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n"+
-		"\t\tct mark & 0x%08x == 0x%08x masquerade\n", markMask, markBase)
+	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
+	if hasDirect {
+		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x masquerade\n", markMask, markBase)
+	}
 	if hasTun {
 		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x meta oifkind \"tun\" masquerade\n", markMask, tunMarkBase)
 	}
@@ -160,6 +168,14 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 	fmt.Fprintf(&b, "\tchain l4_count {\n\t\ttype filter hook forward priority filter; policy accept;\n")
 	if hasTun {
 		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x jump l4_tun\n", markMask, tunMarkBase)
+		if !hasDirect {
+			// Drop stale direct conntrack flows when only TUN forwarding is active.
+			fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x drop\n", markMask, markBase)
+		} else {
+			for _, gid := range tunGroupIDs {
+				fmt.Fprintf(&b, "\t\tct mark 0x%08x drop\n", uint32(markBase|(gid&0xffff)))
+			}
+		}
 	} else {
 		// Drop stale conntrack flows from previously active TUN groups instead of leaking them direct.
 		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x drop\n", markMask, tunMarkBase)

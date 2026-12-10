@@ -11,7 +11,7 @@ interface Settings {
   telegram: { enabled: boolean; token: string; chat_id: string; via: number; notify: { login: boolean; failed_login: boolean; node_down: boolean; cert_expiry: boolean }; backup: boolean; backup_interval_h: number; backup_password: string };
   api: { enabled: boolean };
   mcp: { enabled: boolean; read_only: boolean };
-  client_auth: { enabled: boolean; path: string; title: string; dns_server_ip: string; allow_manual_ip: boolean; trust_proxy: boolean; cooldown_sec: number };
+  client_auth: { enabled: boolean; path: string; title: string; dns_server_ip: string; allow_manual_ip: boolean; trust_proxy: boolean; require_https: boolean; cooldown_sec: number };
   update: { nodes_too: boolean; check_daily: boolean; last_check: number; latest: string; latest_date: string; notes: string[] };
   account: { username: string; totp: boolean };
   base_url: string; server_ip: string; version: string; built: string;
@@ -223,8 +223,12 @@ start(async () => {
   $('mcp-cfg-copy').addEventListener('click', () => navigator.clipboard.writeText($('mcp-cfg').textContent || '').then(() => toast('Snippet copied')));
   async function fillTokens() {
     const ts = await get<{ id: number; name: string; scope?: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
-    $('toks').innerHTML = ts.length ? ts.map(t => '<tr><td>' + esc(t.name) + '</td><td><span class="tag ' + (t.scope === 'mcp' ? 'tag--info' : '') + '">' + (t.scope === 'mcp' ? 'MCP only' : 'Full') + '</span></td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
-      + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>').join('')
+    $('toks').innerHTML = ts.length ? ts.map(t => {
+      const label = t.scope === 'mcp_ro' ? 'MCP read-only' : t.scope === 'mcp' ? 'MCP read/write' : 'REST API';
+      const cls = t.scope === 'mcp_ro' || t.scope === 'mcp' ? 'tag--info' : '';
+      return '<tr><td>' + esc(t.name) + '</td><td><span class="tag ' + cls + '">' + label + '</span></td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
+        + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+    }).join('')
       : '<tr><td colspan="7" class="empty">No tokens yet</td></tr>';
   }
   fillTokens().catch(fail);
@@ -256,6 +260,7 @@ start(async () => {
     inp('ca-title').value = ca.title || 'DNS-UI Access';
     inp('ca-dnsip').value = ca.dns_server_ip || '';
     inp('ca-manual').checked = !!ca.allow_manual_ip;
+    inp('ca-https').checked = ca.require_https !== false;
     inp('ca-proxy').checked = !!ca.trust_proxy;
     inp('ca-cool').value = String(ca.cooldown_sec ?? 5);
   }
@@ -344,6 +349,7 @@ start(async () => {
         const body = {
           enabled: inp('ca-on').checked, path: inp('ca-path').value.trim(), title: inp('ca-title').value.trim(),
           dns_server_ip: inp('ca-dnsip').value.trim(), allow_manual_ip: inp('ca-manual').checked,
+          require_https: inp('ca-https').checked,
           trust_proxy: inp('ca-proxy').checked, cooldown_sec: +inp('ca-cool').value || 0,
         };
         await put('settings/client_auth', body);

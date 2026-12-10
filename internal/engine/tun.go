@@ -38,20 +38,17 @@ func VerifyTUN(name string) error {
 }
 
 // tunnelSocketControl binds outbound sockets to iface and sets SO_MARK so tunneled L7
-// connections never silently fall back to the host's direct default route.
+// connections never silently fall back to the host's direct default route. It fails closed
+// whenever iface is missing, down, or not a Linux IFF_TUN device.
 func tunnelSocketControl(iface string, mark uint32) func(string, string, syscall.RawConn) error {
 	return func(_, _ string, rc syscall.RawConn) error {
-		if iface != "" {
-			if err := VerifyTUN(iface); err != nil {
-				return err
-			}
+		if err := VerifyTUN(iface); err != nil {
+			return err
 		}
 		var sockErr error
 		if err := rc.Control(func(fd uintptr) {
-			if iface != "" {
-				if sockErr = unix.BindToDevice(int(fd), iface); sockErr != nil {
-					return
-				}
+			if sockErr = unix.BindToDevice(int(fd), iface); sockErr != nil {
+				return
 			}
 			if mark != 0 {
 				sockErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, int(mark))

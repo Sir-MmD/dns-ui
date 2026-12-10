@@ -1,7 +1,7 @@
 import { $, bytes, closeModals, confirmBox, del, duration, esc, fail, flag, get, icon, openModal, patch, post, put, spark, start, status, toast } from '../common';
 
 interface XrayConf {
-  mode: string; binary?: string; iface: string; address?: string; mtu?: number; table?: number; mark?: number;
+  mode: string; iface: string; address?: string; mtu?: number; table?: number; mark?: number;
   outbound_uri?: string; outbound_json?: string; sniffing: boolean;
 }
 interface Port { proto: string; from: number; to?: number }
@@ -138,7 +138,7 @@ start(async () => {
     inp('n-name').value = n ? n.name : ''; inp('n-addr').value = n ? n.addr : '';
     inp('n-port').value = String(n && n.api_port ? n.api_port : 2097);
     inp('n-l7').checked = n ? n.l7 : true; inp('n-l4').checked = n ? n.l4 : false;
-    const xc = n && n.xray ? n.xray : { mode: 'managed', iface: '', address: '', mtu: 1500, table: 0, outbound_uri: '', outbound_json: '', sniffing: true, binary: '' };
+    const xc = n && n.xray ? n.xray : { mode: 'managed', iface: '', address: '', mtu: 1500, table: 0, outbound_uri: '', outbound_json: '', sniffing: true };
     sel('nx-mode').value = xc.mode || 'managed';
     inp('nx-iface').value = xc.iface || '';
     inp('nx-addr').value = xc.address || '';
@@ -147,7 +147,6 @@ start(async () => {
     inp('nx-uri').value = xc.outbound_uri || '';
     $<HTMLTextAreaElement>('nx-json').value = xc.outbound_json || '';
     inp('nx-sniff').checked = xc.sniffing !== false;
-    inp('nx-bin').value = xc.binary || '';
     $('nx-check-out').textContent = '';
     pool = n ? n.pool.slice() : [];
     inp('n-name').disabled = !!(n && n.local); inp('n-addr').disabled = !!(n && n.local);
@@ -192,7 +191,6 @@ start(async () => {
     if (ntype === 'xray') {
       body.xray = {
         mode: sel('nx-mode').value,
-        binary: inp('nx-bin').value,
         iface: inp('nx-iface').value,
         address: inp('nx-addr').value,
         mtu: +inp('nx-mtu').value || 1500,

@@ -5,22 +5,19 @@ DNS-UI supports tunneling selected L7 (HTTP/HTTPS) and L4 (TCP/UDP) service grou
 ## How It Works
 
 1. **Managed Xray Service (`internal/xray`)**:
-   - Downloads or runs `xray` locally (`xray.Manager`) using a generated JSON configuration with an `inbounds` `tun` interface (default interface `dnsui0`, MTU `1500`, `10.99.0.1/30` point-to-point subnet) and your configured outbound protocol (`vless`, `vmess`, `trojan`, `shadowsocks`, `socks`, `http`, or raw outbound JSON).
-   - **Auto-routing (`autoRoute: false`)**: Xray intentionally does **not** install global default routes, keeping the host's own network traffic untouched. Only groups explicitly assigned to an Xray node are routed into the TUN device.
-   - `Manager.Running()` verifies that the process is alive **and** `/sys/class/net/<iface>/tun_flags` reports `IFF_TUN` (`0x0001`) with `IFF_UP`.
+   - Runs `xray` locally (`xray.Manager`) using a generated JSON configuration with an `inbounds` `tun` interface and an allowlisted outbound protocol (`vless`, `vmess`, `trojan`, `shadowsocks`, `socks`, `http`, or `wireguard` — `freedom`, `blackhole`, `dns`, and `loopback` outbounds are rejected).
+   - **No arbitrary binary execution via API**: custom `binary` paths from API/DB payloads are rejected. `FindBinary` only resolves `xray` from standard system paths (`/usr/local/bin/xray`, `/usr/bin/xray`, `/opt/xray/xray`, or `xray` beside the `dns-ui` binary) unless the host operator explicitly sets `DNS_UI_XRAY_BIN` in the server environment, and verifies regular non-world-writable executable permissions plus a minimal sanitized subprocess `Env`.
+   - **Auto-routing (`autoRoute: false`)**: Xray does **not** install global default routes, keeping the host's own network untouched.
+   - **Fail-closed TUN verification**: `ifaceExistsAndUp` and `VerifyTUN` require the link to be up AND `/sys/class/net/<iface>/tun_flags` to be readable with `IFF_TUN` (`0x0001`).
 
-2. **L7 Proxy Tunneling (`internal/engine/l7.go`)**:
-   - L7 connections assigned to an Xray node resolve destination IPs cleanly (filtered to IPv4 when dialing through the TUN interface) and bind the outbound socket directly to the TUN device using `SO_BINDTODEVICE` + `SO_MARK` (`tunnelSocketControl`), failing closed if the TUN interface is not up and verified as `IFF_TUN`.
+2. **L7 Proxy Tunneling (`internal/engine/l7.go`, `internal/engine/tun.go`)**:
+   - L7 connections assigned to an Xray node filter resolved IPs to IPv4 (`tcp4`) and bind the outbound socket directly to the TUN device using `SO_BINDTODEVICE` + `SO_MARK` (`tunnelSocketControl`), failing closed whenever the TUN device is missing, empty, down, or not an `IFF_TUN` device.
 
 3. **L4 Proxy Tunneling (`internal/engine/l4.go`)**:
-   - Manages nftables rules (`inet dnsui_l4`) plus Linux policy routing (`ip rule` / `ip route`) using `fwmark` (`0x0d5f0000`) -> dedicated routing table (`1050`) -> TUN interface.
+   - Manages nftables rules (`ip dns-ui`) plus Linux policy routing (`ip rule` / `ip route`) using `fwmark` (`0x0d5f0000`) -> dedicated routing table -> TUN interface.
    - **Strict Anti-Leak Guards**:
-     - `tun_mark`: preserves mark across `ct status dnat`.
-     - `l4_input`: drops DNAT-marked TUN packets attempting to hit the local host.
-     - `l4_tun` (forward hook): enforces `oifname`/`iifname` matches the configured TUN interface **and** `meta oifkind "tun"` / `meta iifkind "tun"`; drops packets otherwise.
-     - `l4_post`: masquerades forwarded traffic out via `meta oifkind "tun"`.
-     - `l4_count`: drops stale `0x0d5f0000`-marked packets if TUN forwarding is inactive.
-
-## API & Node Configuration
-
-Create or manage Xray nodes via **Nodes > Add Xray Outbound** in the web panel, via `POST /api/v1/xray/nodes`, or via MCP (`create_xray_node`, `start_xray`, `stop_xray`, `restart_xray`, `get_xray_status`).
+     - `tun_mark`: propagates mark across `ct status dnat`.
+     - `l4_input`: drops DNAT-marked TUN packets attempting to reach local services on the host.
+     - `l4_tun` (forward hook): requires `oifname`/`iifname` to match the configured TUN device **and** `meta oifkind/iifkind "tun"`; drops packets otherwise.
+     - `l4_post`: masquerades direct flows only when direct L4 groups exist, and TUN flows out via `meta oifkind "tun"`.
+     - `l4_count`: drops stale `0x0d5f0000` flows when TUN is off and stale direct `0x0d5e...` flows for groups switched to TUN.

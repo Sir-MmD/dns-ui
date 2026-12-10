@@ -136,6 +136,41 @@ func TestServerLifecycleToolsResourcesPrompts(t *testing.T) {
 		t.Fatalf("unexpected prompt result: %s", pgb)
 	}
 
+	// tools/list while ro=true hides mutating tools
+	_, roList := postRPC(t, srv, `{"jsonrpc":"2.0","id":11,"method":"tools/list"}`)
+	if rb, _ := json.Marshal(roList.Result); strings.Contains(string(rb), `"mutate"`) {
+		t.Fatalf("expected mutating tool hidden in read-only mode, got %s", rb)
+	}
+
+	// Context WithReadOnly hides mutating tools and blocks calls even when global ro=false
+	ro = false
+	roReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`))
+	roReq = roReq.WithContext(WithReadOnly(roReq.Context()))
+	roRW := httptest.NewRecorder()
+	srv.ServeHTTP(roRW, roReq)
+	if strings.Contains(roRW.Body.String(), `"mutate"`) {
+		t.Fatalf("expected context WithReadOnly to hide mutating tool: %s", roRW.Body.String())
+	}
+	roCall := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"mutate"}}`))
+	roCall = roCall.WithContext(WithReadOnly(roCall.Context()))
+	roCallRW := httptest.NewRecorder()
+	srv.ServeHTTP(roCallRW, roCall)
+	var roCallResp Response
+	_ = json.Unmarshal(roCallRW.Body.Bytes(), &roCallResp)
+	var roTr ToolResult
+	rmb, _ := json.Marshal(roCallResp.Result)
+	_ = json.Unmarshal(rmb, &roTr)
+	if !roTr.IsError {
+		t.Fatalf("expected context WithReadOnly to block mutating call: %s", roCallRW.Body.String())
+	}
+
+	// Oversized request body returns 413
+	bigBody := `{"jsonrpc":"2.0","id":14,"method":"ping","params":"` + strings.Repeat("x", MaxRequestBodyBytes+100) + `"}`
+	bigRW, _ := postRPC(t, srv, bigBody)
+	if bigRW.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized MCP body, got %d", bigRW.Code)
+	}
+
 	// DELETE closes session
 	drw := httptest.NewRecorder()
 	dreq := httptest.NewRequest(http.MethodDelete, "/mcp", nil)

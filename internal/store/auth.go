@@ -173,15 +173,20 @@ func (d *DB) DeleteSession(tok string) {
 const TokenPrefix = "dns-ui_"
 
 const (
-	TokenScopeFull = ""
-	TokenScopeMCP  = "mcp"
+	TokenScopeFull  = ""
+	TokenScopeMCP   = "mcp"
+	TokenScopeMCPRo = "mcp_ro"
 )
 
 func NormalizeTokenScope(scope string) string {
-	if strings.TrimSpace(strings.ToLower(scope)) == TokenScopeMCP {
+	switch strings.TrimSpace(strings.ToLower(scope)) {
+	case TokenScopeMCPRo:
+		return TokenScopeMCPRo
+	case TokenScopeMCP:
 		return TokenScopeMCP
+	default:
+		return TokenScopeFull
 	}
-	return TokenScopeFull
 }
 
 func (d *DB) Tokens() ([]*Token, error) {
@@ -201,12 +206,13 @@ func (d *DB) Tokens() ([]*Token, error) {
 	return out, rows.Err()
 }
 
-// NewToken creates a full-access API token and returns it with its secret (shown once).
+// NewToken creates a REST-API-only bearer token and returns it with its secret (shown once).
 func (d *DB) NewToken(name string, expires int64) (*Token, string, error) {
 	return d.NewTokenScoped(name, TokenScopeFull, expires)
 }
 
-// NewTokenScoped creates an API token restricted to scope ("" = full API + MCP, "mcp" = MCP only).
+// NewTokenScoped creates a bearer token strictly bound to one scope:
+// "" = REST API only, "mcp_ro" = MCP read-only, "mcp" = MCP read & write.
 func (d *DB) NewTokenScoped(name, scope string, expires int64) (*Token, string, error) {
 	scope = NormalizeTokenScope(scope)
 	secret := TokenPrefix + RandomAlnum(32)
@@ -219,14 +225,8 @@ func (d *DB) NewTokenScoped(name, scope string, expires int64) (*Token, string, 
 	return t, secret, nil
 }
 
-// CheckToken validates a full-access API bearer token and records its use.
+// CheckToken validates a REST API bearer token (scope == TokenScopeFull only) and records its use.
 func (d *DB) CheckToken(secret string) bool {
-	return d.CheckTokenScope(secret, TokenScopeFull)
-}
-
-// CheckTokenScope validates a bearer token for the given required scope.
-// Full-access tokens (scope == "") satisfy all scopes; "mcp" tokens satisfy only TokenScopeMCP.
-func (d *DB) CheckTokenScope(secret, requiredScope string) bool {
 	if !strings.HasPrefix(secret, TokenPrefix) {
 		return false
 	}
@@ -238,11 +238,32 @@ func (d *DB) CheckTokenScope(secret, requiredScope string) bool {
 	if exp != 0 && exp < now() {
 		return false
 	}
-	if scope != TokenScopeFull && scope != requiredScope {
+	if scope != TokenScopeFull {
 		return false
 	}
 	d.W.Exec(`UPDATE api_tokens SET last_used=? WHERE id=?`, now(), id)
 	return true
+}
+
+// CheckTokenMCP validates a dedicated MCP bearer token (TokenScopeMCPRo or TokenScopeMCP).
+// Full REST API tokens (scope == "") are strictly rejected on /mcp for least-privilege isolation.
+func (d *DB) CheckTokenMCP(secret string) (string, bool) {
+	if !strings.HasPrefix(secret, TokenPrefix) {
+		return "", false
+	}
+	var id, exp int64
+	var scope string
+	if err := d.R.QueryRow(`SELECT id, expires, scope FROM api_tokens WHERE token_hash=?`, Hash(secret)).Scan(&id, &exp, &scope); err != nil {
+		return "", false
+	}
+	if exp != 0 && exp < now() {
+		return "", false
+	}
+	if scope != TokenScopeMCP && scope != TokenScopeMCPRo {
+		return "", false
+	}
+	d.W.Exec(`UPDATE api_tokens SET last_used=? WHERE id=?`, now(), id)
+	return scope, true
 }
 
 func (d *DB) DeleteToken(id int64) error {

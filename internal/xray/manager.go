@@ -32,30 +32,48 @@ type TunnelStatus struct {
 	Mark    uint32
 }
 
-// FindBinary locates the xray binary and reads its version line.
-func FindBinary(override string) (path, version string, err error) {
-	cands := []string{}
-	if override = strings.TrimSpace(override); override != "" {
-		cands = append(cands, override)
-	} else {
-		if p, e := exec.LookPath("xray"); e == nil {
-			cands = append(cands, p)
+// FindBinary locates the xray binary from DNS_UI_XRAY_BIN or trusted fixed paths
+// and returns its verified path and version line. Caller-supplied overrides are ignored.
+func FindBinary(_ string) (path, version string, err error) {
+	type cand struct {
+		path      string
+		fromEnv   bool
+	}
+	var cands []cand
+	if envBin := strings.TrimSpace(os.Getenv("DNS_UI_XRAY_BIN")); envBin != "" {
+		if !filepath.IsAbs(envBin) {
+			return "", "", errors.New("DNS_UI_XRAY_BIN must be an absolute path")
 		}
-		cands = append(cands, "/usr/local/bin/xray", "/usr/bin/xray")
+		cands = append(cands, cand{path: envBin, fromEnv: true})
+	} else {
+		cands = append(cands,
+			cand{path: "/usr/local/bin/xray"},
+			cand{path: "/usr/bin/xray"},
+			cand{path: "/opt/xray/xray"},
+		)
 		if exe, e := os.Executable(); e == nil {
-			cands = append(cands, filepath.Join(filepath.Dir(exe), "xray"))
+			cands = append(cands, cand{path: filepath.Join(filepath.Dir(exe), "xray")})
 		}
 	}
-	for _, p := range cands {
-		if p == "" {
+	for _, c := range cands {
+		resolved, e := filepath.EvalSymlinks(c.path)
+		if e != nil {
+			resolved = c.path
+		}
+		st, e := os.Stat(resolved)
+		if e != nil || st.IsDir() || !st.Mode().IsRegular() {
 			continue
 		}
-		st, e := os.Stat(p)
-		if e != nil || st.IsDir() {
+		mode := st.Mode().Perm()
+		if mode&0o111 == 0 || mode&0o002 != 0 {
+			continue
+		}
+		if !c.fromEnv && filepath.Base(resolved) != "xray" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cmd := exec.CommandContext(ctx, p, "version")
+		cmd := exec.CommandContext(ctx, resolved, "version")
+		cmd.Env = xrayEnv()
 		out, verr := cmd.CombinedOutput()
 		cancel()
 		if verr != nil && len(out) == 0 {
@@ -65,12 +83,22 @@ func FindBinary(override string) (path, version string, err error) {
 		if fields := strings.Fields(line); len(fields) >= 2 && strings.EqualFold(fields[0], "Xray") {
 			line = "xray " + fields[1]
 		}
-		return p, line, nil
+		return resolved, line, nil
 	}
-	if override != "" {
-		return "", "", fmt.Errorf("xray binary not found at %s", override)
+	if strings.TrimSpace(os.Getenv("DNS_UI_XRAY_BIN")) != "" {
+		return "", "", errors.New("xray binary configured via DNS_UI_XRAY_BIN is missing, not executable, or world-writable")
 	}
-	return "", "", errors.New("xray binary not found (install Xray-core in /usr/local/bin/xray)")
+	return "", "", errors.New("xray binary not found in /usr/local/bin/xray, /usr/bin/xray, or /opt/xray/xray")
+}
+
+func xrayEnv() []string {
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
+	for _, k := range []string{"XRAY_LOCATION_ASSET", "XRAY_LOCATION_CONFIG"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 type managedProc struct {
@@ -350,6 +378,7 @@ func (m *Manager) reconcileNode(n *store.Node) {
 
 	pctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(pctx, bin, "run", "-c", cfgPath)
+	cmd.Env = xrayEnv()
 	var errBuf limitedBuf
 	cmd.Stderr = &errBuf
 	cmd.Stdout = &errBuf
@@ -463,17 +492,19 @@ func (m *Manager) stopProc(p *managedProc) {
 }
 
 func ifaceExistsAndUp(name string) bool {
+	if !ifaceRe.MatchString(name) {
+		return false
+	}
 	ifi, err := net.InterfaceByName(name)
 	if err != nil || (ifi.Flags&net.FlagUp) == 0 {
 		return false
 	}
-	if raw, err := os.ReadFile("/sys/class/net/" + name + "/tun_flags"); err == nil {
-		flags, perr := strconv.ParseUint(strings.TrimSpace(string(raw)), 0, 32)
-		if perr != nil || flags&0x0001 == 0 { // IFF_TUN = 0x0001
-			return false
-		}
+	raw, err := os.ReadFile("/sys/class/net/" + name + "/tun_flags")
+	if err != nil {
+		return false
 	}
-	return true
+	flags, perr := strconv.ParseUint(strings.TrimSpace(string(raw)), 0, 32)
+	return perr == nil && flags&0x0001 != 0 // IFF_TUN = 0x0001
 }
 
 func ensurePolicyRoute(rs routeSpec) error {
