@@ -1,6 +1,6 @@
 import { $, ApiError, bytes, get, post, start } from '../common';
 
-interface Client { name: string; enabled: boolean; blocked: boolean; limit_gb: number; speed_mbps: number; used_bytes: number; ips: string[] }
+interface Client { name: string; enabled: boolean; blocked: boolean; limit_gb: number; speed_mbps: number; used_bytes: number }
 interface State { enabled: boolean; ip: string; registered: boolean; client: Client | null }
 
 start(async () => {

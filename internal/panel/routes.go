@@ -214,9 +214,9 @@ func (w *webServer) routes() []route {
 		{Method: "GET", Path: "/connect", Group: "Registration", Title: "Registration state", Auth: public,
 			Desc:    "Called by the public connect page, not by API clients. Gives the address the request came from, and the client the key belongs to. Turn the page on in Settings > General (connect).",
 			Params:  []param{p("key", "query", "string", false, "the client's registration key; without it only the address comes back")},
-			Returns: `{"enabled": true, "ip": "198.51.100.7", "registered": true, "client": {"name": "Office", "enabled": true, "limit_gb": 50, "speed_mbps": 2, "used_bytes": 0, "blocked": false, "ips": ["198.51.100.7"]}}`, h: w.connectInfo},
+			Returns: `{"enabled": true, "ip": "198.51.100.7", "registered": true, "client": {"name": "Office", "enabled": true, "limit_gb": 50, "speed_mbps": 2, "used_bytes": 0, "blocked": false}}`, h: w.connectInfo},
 		{Method: "POST", Path: "/connect", Group: "Registration", Title: "Register this address", Auth: public,
-			Desc:   "Registers the address the request came from to the client of the key, replacing the address its link registered before. Five wrong keys in 15 minutes block the address.",
+			Desc:   "Registers the address the request came from to the client of the key, replacing the address its link registered before. Five wrong keys in 15 minutes block the address. Needs the panel's own header X-DNS-UI: 1, so another site cannot register a visitor's address.",
 			Params: []param{p("key", "body", "string", true, "the client's registration key")},
 			Body:   `{"key": "Kj3…"}`, Returns: `{"ok": true, "ip": "198.51.100.7", "client": {...}}`, h: w.connectRegister},
 

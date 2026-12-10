@@ -42,6 +42,7 @@ type Panel struct {
 	web      *webServer
 	cfgVer   atomic.Int64
 	buildMu  sync.Mutex
+	regMu    sync.Mutex // registration: the "one client per address" check and its save
 	certMu   sync.RWMutex
 	cert     *tls.Certificate
 	selfCert *tls.Certificate

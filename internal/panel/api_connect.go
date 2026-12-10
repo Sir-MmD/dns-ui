@@ -15,18 +15,17 @@ var errAddressTaken = errors.New("this address is already registered to another 
 // connectOut is a client as its registration page shows it. The key and the admin fields stay
 // out of it.
 type connectOut struct {
-	Name      string   `json:"name"`
-	Enabled   bool     `json:"enabled"`
-	Blocked   bool     `json:"blocked"`
-	LimitGB   float64  `json:"limit_gb"`
-	SpeedMbps float64  `json:"speed_mbps"`
-	UsedBytes int64    `json:"used_bytes"`
-	IPs       []string `json:"ips"`
+	Name      string  `json:"name"`
+	Enabled   bool    `json:"enabled"`
+	Blocked   bool    `json:"blocked"`
+	LimitGB   float64 `json:"limit_gb"`
+	SpeedMbps float64 `json:"speed_mbps"`
+	UsedBytes int64   `json:"used_bytes"`
 }
 
 func connectView(c *store.Client) connectOut {
 	return connectOut{Name: c.Name, Enabled: c.Enabled, Blocked: clientBlocked(c), LimitGB: c.LimitGB,
-		SpeedMbps: c.SpeedMbps, UsedBytes: c.UsedBytes, IPs: c.IPs}
+		SpeedMbps: c.SpeedMbps, UsedBytes: c.UsedBytes}
 }
 
 // connectEnabled reports whether the registration page may be used: it needs whitelist mode,
@@ -50,9 +49,10 @@ func ipInList(list []string, a netip.Addr) bool {
 
 func (w *webServer) connectInfo(rw http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	out := map[string]any{"enabled": connectEnabled(w.p.DB), "ip": ip.String(), "registered": false, "client": nil}
+	on := connectEnabled(w.p.DB)
+	out := map[string]any{"enabled": on, "ip": ip.String(), "registered": false, "client": nil}
 	key := strings.TrimSpace(r.URL.Query().Get("key"))
-	if key == "" {
+	if key == "" || !on {
 		writeJSON(rw, out)
 		return
 	}
@@ -67,6 +67,12 @@ func (w *webServer) connectInfo(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *webServer) connectRegister(rw http.ResponseWriter, r *http.Request) {
+	// A form or a cross-site fetch cannot set this header without a preflight, which the
+	// panel does not answer: the page can only be used from its own origin.
+	if r.Header.Get("X-DNS-UI") != "1" {
+		writeErr(rw, 403, "missing request header")
+		return
+	}
 	if !connectEnabled(w.p.DB) {
 		writeErr(rw, 404, "the registration page is not on")
 		return
@@ -84,7 +90,7 @@ func (w *webServer) connectRegister(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if !ip.IsValid() || ip.IsUnspecified() {
+	if !registrable(ip) {
 		writeErr(rw, 400, "this connection has no usable address")
 		return
 	}
@@ -106,19 +112,38 @@ func (w *webServer) connectRegister(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 403, "this client is disabled or expired")
 		return
 	}
-	if err := w.registerAddress(c, ip); err != nil {
+	err = w.register(c, ip)
+	if err != nil {
 		w.tryOK(tk)
-		writeErr(rw, http.StatusConflict, err.Error())
+		if errors.Is(err, errAddressTaken) {
+			writeErr(rw, http.StatusConflict, err.Error())
+		} else {
+			writeErr(rw, 500, err.Error())
+		}
 		return
 	}
 	w.tryOK(tk)
-	if err := w.p.DB.SaveClient(c); err != nil {
-		writeErr(rw, 500, err.Error())
-		return
-	}
 	w.p.Rebuild()
 	w.audit(r, "change", "Client registered", c.Name+", "+ip.String(), "saved")
 	writeJSON(rw, map[string]any{"ok": true, "ip": ip.String(), "client": connectView(c)})
+}
+
+// registrable reports whether a peer address may be written to a client. Loopback, link-local
+// and multicast addresses are not a real remote client: behind a proxy on the same host every
+// request would register the same local address.
+func registrable(a netip.Addr) bool {
+	return a.IsValid() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast() && !a.IsLinkLocalUnicast()
+}
+
+// register writes ip to the client. The address check and the save are one step: two requests
+// that arrive together must not both find the address free.
+func (w *webServer) register(c *store.Client, ip netip.Addr) error {
+	w.p.regMu.Lock()
+	defer w.p.regMu.Unlock()
+	if err := w.registerAddress(c, ip); err != nil {
+		return err
+	}
+	return w.p.DB.SaveClient(c)
 }
 
 // registerAddress adds ip to the client and drops the address its link registered before. One
