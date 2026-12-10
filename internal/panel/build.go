@@ -138,9 +138,11 @@ func (p *Panel) Rebuild() {
 			}
 		}
 	}
+	xcfg := config.LoadXray(p.DB)
 	for _, n := range s.nodes {
 		cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4, Pool: n.Pool,
-			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: p.Geo.Get().Version}
+			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: p.Geo.Get().Version,
+			XrayEnabled: n.Local && xcfg.Enabled, XrayKillSwitch: xcfg.KillSwitch, XrayTUN: xcfg.TUNName}
 		if !n.Local {
 			cfg.Trusted = trusted
 		}
@@ -148,7 +150,7 @@ func (p *Panel) Rebuild() {
 			if g.NodeID != n.ID || !g.Enabled {
 				continue
 			}
-			cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports})
+			cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports, XrayOutbound: g.XrayOutbound})
 		}
 		if n.Local {
 			if err := p.Engine.Apply(cfg); err != nil {

@@ -123,6 +123,7 @@ const NAV: [string, string, string, string][] = [
   ['overview', 'Overview', 'i-grid', './'],
   ['dns', 'DNS', 'i-globe', 'dns'],
   ['nodes', 'Nodes', 'i-server', 'nodes'],
+  ['xray', 'Xray', 'i-zap', 'xray'],
   ['clients', 'Clients', 'i-users', 'clients'],
   ['settings', 'Settings', 'i-sliders', 'settings'],
   ['logs', 'Logs', 'i-file', 'logs'],

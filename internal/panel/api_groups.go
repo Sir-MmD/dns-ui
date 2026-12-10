@@ -312,6 +312,10 @@ func (p *Panel) validateGroup(g *store.Group) error {
 	if err != nil {
 		return errors.New("choose where to forward to")
 	}
+	g.XrayOutbound = strings.TrimSpace(g.XrayOutbound)
+	if !n.Local {
+		g.XrayOutbound = ""
+	}
 	switch g.Layer {
 	case "L7":
 		if !n.L7 {
@@ -423,6 +427,13 @@ func groupDiff(a, b *store.Group) string {
 	}
 	if a.NodeID != b.NodeID {
 		parts = append(parts, "new forward target")
+	}
+	if a.XrayOutbound != b.XrayOutbound {
+		if b.XrayOutbound == "" {
+			parts = append(parts, "xray tunnel off")
+		} else {
+			parts = append(parts, "xray tunnel "+b.XrayOutbound)
+		}
 	}
 	if a.PoolIP != b.PoolIP && b.PoolIP != "" {
 		parts = append(parts, "pool IP "+b.PoolIP)

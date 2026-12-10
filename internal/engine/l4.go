@@ -25,10 +25,12 @@ import (
 // The panel adds a map entry each time a client looks up a name of the group.
 
 const (
-	nftTable = "dns-ui"
-	markBase = 0x0d5e0000
-	markMask = 0xffff0000
-	mapTTL   = 30 * time.Minute
+	nftTable    = "dns-ui"
+	markBase    = 0x0d5e0000
+	markXray    = 0x0d5f0000
+	markMask    = 0xffff0000
+	markAllMask = 0xfffe0000 // matches both markBase (0x0d5e....) and markXray (0x0d5f....)
+	mapTTL      = 30 * time.Minute
 )
 
 type mapping struct {
@@ -104,18 +106,35 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 			if len(byProto[proto]) == 0 {
 				continue
 			}
-			rules = append(rules, fmt.Sprintf("\t\tip daddr %s %s dport { %s } ct mark set 0x%08x dnat ip to ip saddr map @g%d",
-				pool, proto, strings.Join(byProto[proto], ", "), markBase|(g.ID&0xffff), g.ID))
+			var base int64 = markBase
+			if g.XrayOutbound != "" && cfg.XrayEnabled {
+				base = markXray
+			}
+			markVal := base | (g.ID & 0xffff)
+			if base == markXray {
+				rules = append(rules, fmt.Sprintf("\t\tip daddr %s %s dport { %s } ct mark set 0x%08x meta mark set 0x%08x dnat ip to ip saddr map @g%d",
+					pool, proto, strings.Join(byProto[proto], ", "), markVal, markVal, g.ID))
+			} else {
+				rules = append(rules, fmt.Sprintf("\t\tip daddr %s %s dport { %s } ct mark set 0x%08x dnat ip to ip saddr map @g%d",
+					pool, proto, strings.Join(byProto[proto], ", "), markVal, g.ID))
+			}
 		}
 	}
 	sort.Ints(ids)
+	b.WriteString("\tchain l4_mangle {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n")
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original meta mark set ct mark\n", markMask, markXray)
+	b.WriteString("\t}\n")
 	b.WriteString("\tchain l4_pre {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 	for _, r := range rules {
 		b.WriteString(r + "\n")
 	}
 	b.WriteString("\t}\n")
-	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tct mark & 0x%08x == 0x%08x masquerade\n\t}\n", markMask, markBase)
+	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tct mark & 0x%08x == 0x%08x masquerade\n\t}\n", markAllMask, markBase)
 	fmt.Fprintf(&b, "\tchain l4_count {\n\t\ttype filter hook forward priority filter; policy accept;\n")
+	if cfg.XrayEnabled && cfg.XrayKillSwitch && isSafeIface(cfg.XrayTUN) {
+		// Fail-closed L4 kill switch: drop Xray-marked flows if they would ever leave a non-TUN interface.
+		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original oifname != %q drop\n", markMask, markXray, cfg.XrayTUN)
+	}
 	for _, t := range cfg.Throttle {
 		p, err := netip.ParsePrefix(t.CIDR)
 		if err != nil {
@@ -130,11 +149,11 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 		}
 		for _, d := range [][2]string{{"original", "saddr"}, {"reply", "daddr"}} {
 			fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction %s ip %s %s limit rate over %d bytes/second burst %d bytes drop\n",
-				markMask, markBase, d[0], d[1], p.Masked(), t.Bps, t.Bps)
+				markAllMask, markBase, d[0], d[1], p.Masked(), t.Bps, t.Bps)
 		}
 	}
-	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original counter name up update @acct_up { ip saddr counter } accept\n", markMask, markBase)
-	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction reply counter name down update @acct_down { ip daddr counter } accept\n", markMask, markBase)
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original counter name up update @acct_up { ip saddr counter } accept\n", markAllMask, markBase)
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction reply counter name down update @acct_down { ip daddr counter } accept\n", markAllMask, markBase)
 	b.WriteString("\t}\n}\n")
 	return b.String(), groups
 }
@@ -371,6 +390,18 @@ func ensurePool(cfg Config, log *slog.Logger) {
 			log.Info("pool IP added to interface", "ip", a, "dev", dev)
 		}
 	}
+}
+
+func isSafeIface(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func defaultDev() string {
