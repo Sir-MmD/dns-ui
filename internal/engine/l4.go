@@ -18,7 +18,8 @@ import (
 //
 //	map g<ID>  client IP -> real IP, one per Layer 4 group, entries time out after 30 min idle
 //	chain l4_pre   pool IP + group ports -> mark the flow and DNAT to the client's entry in g<ID>
-//	chain l4_post  marked flows are masqueraded out of this server
+//	chain l4_post  direct flows are masqueraded out of this server
+//	chain l4_route  TUN flows get a routing mark after DNAT, in the original direction only
 //	chain l4_count speed limits of clients over their data limit (dropping above the rate),
 //	               then byte counters in total and per client (sets acct_up / acct_down)
 //
@@ -41,6 +42,7 @@ type nftL4 struct {
 	fwdWarn bool // warned that IP forwarding is off
 	mu      sync.Mutex
 	active  bool
+	tunnel  string
 	groups  map[int64]bool
 	maps    map[int64]map[netip.Addr]mapping
 	last    map[string][2]int64 // counters at the previous read: "up"/"down" and per client
@@ -70,6 +72,11 @@ func nft(script string) error {
 // ruleset builds the nftables script for the Layer 4 groups of cfg.
 func ruleset(cfg Config) (string, map[int64]bool) {
 	groups := map[int64]bool{}
+	flowMark := int64(markBase)
+	oldMark := int64(xrayMark)
+	if cfg.XrayTUN != "" {
+		flowMark, oldMark = oldMark, flowMark
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip %s\ndelete table ip %s\ntable ip %s {\n", nftTable, nftTable, nftTable)
 	b.WriteString("\tcounter up {}\n\tcounter down {}\n")
@@ -105,7 +112,7 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 				continue
 			}
 			rules = append(rules, fmt.Sprintf("\t\tip daddr %s %s dport { %s } ct mark set 0x%08x dnat ip to ip saddr map @g%d",
-				pool, proto, strings.Join(byProto[proto], ", "), markBase|(g.ID&0xffff), g.ID))
+				pool, proto, strings.Join(byProto[proto], ", "), flowMark|(g.ID&0xffff), g.ID))
 		}
 	}
 	sort.Ints(ids)
@@ -114,8 +121,30 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 		b.WriteString(r + "\n")
 	}
 	b.WriteString("\t}\n")
-	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tct mark & 0x%08x == 0x%08x masquerade\n\t}\n", markMask, markBase)
+	if cfg.XrayTUN == "" {
+		fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tct mark & 0x%08x == 0x%08x masquerade\n\t}\n", markMask, markBase)
+	} else {
+		// Xray synthesizes the reverse packets. Conntrack reverses the DNAT.
+		// Keep the real client as the source on the TUN and leave reply routing alone.
+		fmt.Fprintf(&b, "\tchain l4_route {\n\t\ttype filter hook prerouting priority dstnat + 5; policy accept;\n"+
+			"\t\tct mark & 0x%08x == 0x%08x ct direction original ct status dnat meta mark set meta mark & 0x%08x | 0x%08x\n\t}\n",
+			markMask, xrayMark, ^uint32(markMask), xrayMark)
+		// The RPDB normally chooses the TUN. Check its name and kind so
+		// losing the policy route or replacing the link cannot expose traffic.
+		fmt.Fprintf(&b, "\tchain l4_tun {\n"+
+			"\t\tct direction original oifname %q meta oifkind \"tun\" return\n"+
+			"\t\tct direction reply iifname %q meta iifkind \"tun\" return\n\t\tdrop\n\t}\n", cfg.XrayTUN, cfg.XrayTUN)
+	}
+	// DNAT must never deliver a tunneled client's packet to a local service.
+	fmt.Fprintf(&b, "\tchain l4_input {\n\t\ttype filter hook input priority filter; policy accept;\n"+
+		"\t\tct mark & 0x%08x == 0x%08x ct direction original ct status dnat drop\n\t}\n", markMask, xrayMark)
 	fmt.Fprintf(&b, "\tchain l4_count {\n\t\ttype filter hook forward priority filter; policy accept;\n")
+	// Existing conntrack entries can outlive a policy change. Never send
+	// connections established in the previous mode through the new path.
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x drop\n", markMask, oldMark)
+	if cfg.XrayTUN != "" {
+		fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x jump l4_tun\n", markMask, xrayMark)
+	}
 	for _, t := range cfg.Throttle {
 		p, err := netip.ParsePrefix(t.CIDR)
 		if err != nil {
@@ -130,11 +159,11 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 		}
 		for _, d := range [][2]string{{"original", "saddr"}, {"reply", "daddr"}} {
 			fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction %s ip %s %s limit rate over %d bytes/second burst %d bytes drop\n",
-				markMask, markBase, d[0], d[1], p.Masked(), t.Bps, t.Bps)
+				markMask, flowMark, d[0], d[1], p.Masked(), t.Bps, t.Bps)
 		}
 	}
-	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original counter name up update @acct_up { ip saddr counter } accept\n", markMask, markBase)
-	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction reply counter name down update @acct_down { ip daddr counter } accept\n", markMask, markBase)
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original counter name up update @acct_up { ip saddr counter } accept\n", markMask, flowMark)
+	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction reply counter name down update @acct_down { ip daddr counter } accept\n", markMask, flowMark)
 	b.WriteString("\t}\n}\n")
 	return b.String(), groups
 }
@@ -145,8 +174,11 @@ func (l *nftL4) apply(cfg Config, allowed func(client netip.Addr, gid int64) boo
 	script, groups := ruleset(cfg)
 	if !cfg.L4 || len(groups) == 0 {
 		if l.active {
-			nft(fmt.Sprintf("table ip %s\ndelete table ip %s\n", nftTable, nftTable))
+			if err := l.removeRules(l.tunnel != ""); err != nil {
+				return err
+			}
 			l.active = false
+			l.tunnel = ""
 		}
 		l.groups = map[int64]bool{}
 		return nil
@@ -183,9 +215,18 @@ func (l *nftL4) apply(cfg Config, allowed func(client netip.Addr, gid int64) boo
 		}
 	}
 	if err := nft(script + keep.String()); err != nil {
+		if l.active && l.tunnel != cfg.XrayTUN {
+			// A failed mode change must not leave the previous forwarding path open.
+			if guardErr := l.removeRules(true); guardErr != nil {
+				return fmt.Errorf("%w; could not stop old Layer 4 forwarding: %v", err, guardErr)
+			}
+			l.active = false
+			l.groups = map[int64]bool{}
+		}
 		return err
 	}
 	l.active = true
+	l.tunnel = cfg.XrayTUN
 	l.groups = groups
 	l.last = map[string][2]int64{}
 	return nil
@@ -347,9 +388,24 @@ func (l *nftL4) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.active {
-		nft(fmt.Sprintf("table ip %s\ndelete table ip %s\n", nftTable, nftTable))
+		if err := l.removeRules(l.tunnel != ""); err != nil {
+			l.log.Warn("could not stop Layer 4 forwarding", "err", err)
+		}
 		l.active = false
 	}
+}
+
+func (l *nftL4) removeRules(guard bool) error {
+	script := fmt.Sprintf("table ip %s\ndelete table ip %s\n", nftTable, nftTable)
+	if guard {
+		// Conntrack owns active NAT entries, so deleting the table alone
+		// would let existing tunnel traffic take the direct route.
+		modeMask := markMask &^ (markBase ^ xrayMark)
+		script += fmt.Sprintf("table ip %s {\n\tchain l4_guard {\n\t\ttype filter hook forward priority filter; policy accept;\n"+
+			"\t\tct mark & 0x%08x == 0x%08x drop\n\t}\n\tchain l4_input {\n\t\ttype filter hook input priority filter; policy accept;\n"+
+			"\t\tct mark & 0x%08x == 0x%08x ct status dnat drop\n\t}\n}\n", nftTable, modeMask, markBase, modeMask, markBase)
+	}
+	return nft(script)
 }
 
 // ensurePool adds pool IPs that are missing from this server to the interface of the default

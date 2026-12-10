@@ -138,6 +138,9 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 	cancel()
 	var dest netip.Addr
 	for _, ip := range ips {
+		if cfg.cfg.XrayTUN != "" && !ip.Unmap().Is4() {
+			continue
+		}
 		if e.allowedDest(ip) {
 			dest = ip
 			break
@@ -147,7 +150,14 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		finish("failed")
 		return
 	}
-	up, err := net.DialTimeout("tcp", netip.AddrPortFrom(dest, uint16(port)).String(), 8*time.Second)
+	dialer := net.Dialer{Timeout: 8 * time.Second}
+	network := "tcp"
+	if cfg.cfg.XrayTUN != "" {
+		dialer.Control = xraySocket(cfg.cfg.XrayTUN)
+		network = "tcp4"
+		dest = dest.Unmap()
+	}
+	up, err := dialer.Dial(network, netip.AddrPortFrom(dest, uint16(port)).String())
 	if err != nil {
 		finish("failed")
 		return

@@ -93,6 +93,16 @@ var migrations = []string{
 		up INTEGER NOT NULL, down INTEGER NOT NULL, conns INTEGER NOT NULL,
 		PRIMARY KEY(minute, node_id, layer)) WITHOUT ROWID;`,
 	`CREATE TABLE public_usage (ip TEXT NOT NULL, period TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(ip, period)) WITHOUT ROWID;`,
+	`ALTER TABLE clients ADD COLUMN registered_ip TEXT NOT NULL DEFAULT '';
+	ALTER TABLE clients ADD COLUMN registration_invite_hash TEXT NOT NULL DEFAULT '';
+	ALTER TABLE clients ADD COLUMN registration_invite_expires INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE clients ADD COLUMN registration_key_hash TEXT NOT NULL DEFAULT '';
+	ALTER TABLE clients ADD COLUMN registration_key_expires INTEGER NOT NULL DEFAULT 0;
+	CREATE UNIQUE INDEX clients_registration_invite ON clients(registration_invite_hash) WHERE registration_invite_hash<>'';
+	CREATE UNIQUE INDEX clients_registration_key ON clients(registration_key_hash) WHERE registration_key_hash<>'';
+	CREATE UNIQUE INDEX clients_registered_ip ON clients(registered_ip) WHERE registered_ip<>'';`,
+	`ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'rest' CHECK(scope IN ('rest', 'mcp'));`,
+	`ALTER TABLE nodes ADD COLUMN xray_tun TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {

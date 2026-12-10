@@ -39,13 +39,8 @@ func (p *Panel) snapshot() (*snapshot, error) {
 
 // clientBlocked reports whether a client may not use the service now.
 func clientBlocked(c *store.Client) bool {
-	if !c.Enabled {
+	if !c.Enabled || c.Expired() {
 		return true
-	}
-	if c.Expires != "" {
-		if t, err := time.ParseInLocation("2006-01-02", c.Expires, time.Local); err == nil && time.Now().After(t.Add(24*time.Hour)) {
-			return true
-		}
 	}
 	// over the limit with no speed left: stopped
 	if c.LimitGB > 0 && c.SpeedMbps <= 0 && float64(c.UsedBytes) >= c.LimitGB*1e9 {
@@ -111,8 +106,9 @@ func (p *Panel) Rebuild() {
 		for _, g := range c.Groups {
 			cr.Groups[g] = true
 		}
-		pol.AddClient(cr, c.IPs)
-		ccs = append(ccs, engine.ClientConf{ID: c.ID, IPs: c.IPs, All: c.AllGroups, Groups: c.Groups, Blocked: cr.Blocked})
+		ips := c.EffectiveIPs()
+		pol.AddClient(cr, ips)
+		ccs = append(ccs, engine.ClientConf{ID: c.ID, IPs: ips, All: c.AllGroups, Groups: c.Groups, Blocked: cr.Blocked})
 	}
 	p.DNS.SetPolicy(pol)
 	cache := 0
@@ -151,6 +147,7 @@ func (p *Panel) Rebuild() {
 			cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports})
 		}
 		if n.Local {
+			cfg.XrayTUN = n.XrayTUN
 			if err := p.Engine.Apply(cfg); err != nil {
 				p.Log.Error("local engine", "comp", "engine", "err", err)
 			}

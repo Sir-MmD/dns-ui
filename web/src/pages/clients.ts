@@ -4,6 +4,7 @@ interface Group { id: number; name: string }
 interface Client {
   id: number; name: string; enabled: boolean; ips: string[]; ccs: string[]; all_groups: boolean; groups: number[];
   limit_gb: number; speed_mbps: number; reset: string; expires: string; used_bytes: number; blocked: boolean; throttled: boolean;
+  registered_ip?: string; registration_enabled?: boolean;
 }
 
 start(async st => {
@@ -16,9 +17,11 @@ start(async st => {
     const pct = c.limit_gb > 0 ? Math.min(100, c.used_bytes / lim * 100) : 0;
     const exp = c.expires ? c.expires : 'never';
     const expired = c.expires && new Date(c.expires + 'T23:59:59') < new Date();
+    let ips = c.ips.map((ip, j) => '<span class="ip">' + flag(c.ccs[j]) + esc(ip) + '</span>').join('');
+    if (c.registered_ip) ips += '<span class="registered-ip">' + esc(c.registered_ip) + ' <span class="tag">Registered</span></span>';
     return '<tr class="' + (c.enabled ? '' : 'off') + '"><td><label class="switch"><input type="checkbox" data-toggle="' + c.id + '" ' + (c.enabled ? 'checked' : '') + ' aria-label="Enable ' + esc(c.name) + '"><i></i></label></td>'
       + '<td><b style="font-weight:600">' + esc(c.name) + '</b>' + (c.blocked && c.enabled ? ' <span class="badge" style="background:var(--error-weak);color:var(--error)">stopped</span>' : c.throttled ? ' <span class="badge" style="background:var(--warn-weak);color:var(--warn)">throttled</span>' : '') + '</td>'
-      + '<td><div class="ips">' + c.ips.map((ip, j) => '<span class="ip">' + flag(c.ccs[j]) + esc(ip) + '</span>').join('') + '</div></td>'
+      + '<td><div class="ips">' + (ips || '<span class="muted">No IP addresses</span>') + '</div></td>'
       + '<td><div class="grp">' + (c.all_groups ? '<span class="tag tag--dns">All</span>' : c.groups.map(g => '<span class="tag">' + esc(gname(g)) + '</span>').join('')) + '</div></td>'
       + '<td><div class="use"><span' + (over ? ' style="color:var(--warn)"' : '') + '>' + bytes(c.used_bytes) + ' / ' + (c.limit_gb ? c.limit_gb + ' GB' : '∞') + '</span>' + (c.limit_gb ? '<div class="meter' + (over ? ' meter--warn' : '') + '"><i style="width:' + pct + '%"></i></div>' : '') + '</div></td>'
       + '<td class="mono muted">' + (c.limit_gb ? (c.speed_mbps ? c.speed_mbps + ' Mbps' : 'stopped') : '') + '</td>'
@@ -27,9 +30,9 @@ start(async st => {
   }
   function draw() {
     const q = $<HTMLInputElement>('q').value.trim().toLowerCase();
-    const list = clients.map((c, i) => [c, i] as [Client, number]).filter(([c]) => !q || c.name.toLowerCase().includes(q) || c.ips.some(ip => ip.includes(q)));
+    const list = clients.map((c, i) => [c, i] as [Client, number]).filter(([c]) => !q || c.name.toLowerCase().includes(q) || c.ips.some(ip => ip.includes(q)) || c.registered_ip?.includes(q));
     $('rows').innerHTML = list.length ? list.map(([c, i]) => row(c, i)).join('')
-      : '<tr><td colspan="8" class="empty">' + (clients.length ? 'No client matches' : 'No clients yet. Add one with the IPs it uses.') + '</td></tr>';
+      : '<tr><td colspan="8" class="empty">' + (clients.length ? 'No client matches' : 'No clients yet.') + '</td></tr>';
   }
   async function load() {
     [groups, clients] = await Promise.all([get<Group[]>('groups'), get<Client[]>('clients')]);
@@ -58,6 +61,12 @@ start(async st => {
     $<HTMLSelectElement>('c-reset').value = c ? c.reset : 'month';
     v('c-exp').value = c ? c.expires : '';
     $('c-reset-use').hidden = !c;
+    $('c-registration').hidden = !c;
+    $('c-revoke').hidden = !c?.registration_enabled;
+    $('c-registered-ip').hidden = !c?.registered_ip;
+    $('c-registered-ip').textContent = c?.registered_ip ? 'Registered IP · ' + c.registered_ip : '';
+    $('c-invite-result').hidden = true;
+    v('c-invite-url').value = '';
     drawScope(); drawGrp();
   }
   document.addEventListener('click', async e => {
@@ -100,5 +109,31 @@ start(async st => {
   $('c-reset-use').addEventListener('click', async () => {
     if (!self) return;
     try { await post('clients/' + self.id + '/reset'); closeModals(); toast('Usage of ' + self.name + ' reset'); await load(); } catch (er) { fail(er); }
+  });
+  const inviteButton = $<HTMLButtonElement>('c-invite');
+  inviteButton.addEventListener('click', async () => {
+    const c = self;
+    if (!c) return;
+    inviteButton.disabled = true;
+    try {
+      const { url } = await post<{ url: string }>('clients/' + c.id + '/registration');
+      if (self !== c) return;
+      c.registration_enabled = true;
+      v('c-invite-url').value = url;
+      $('c-invite-result').hidden = false;
+      $('c-revoke').hidden = false;
+    } catch (error) { fail(error); }
+    finally { inviteButton.disabled = false; }
+  });
+  $('c-invite-copy').addEventListener('click', async () => {
+    const link = v('c-invite-url');
+    try { await navigator.clipboard.writeText(link.value); toast('Registration link copied'); }
+    catch { link.focus(); link.select(); }
+  });
+  $('c-revoke').addEventListener('click', async () => {
+    const c = self;
+    if (!c || !await confirmBox('Revoke IP registration?', 'The browser will need a new link. The registered IP will be removed.', 'Revoke')) return;
+    try { await del('clients/' + c.id + '/registration'); toast('IP registration revoked'); await load(); }
+    catch (error) { fail(error); }
   });
 });

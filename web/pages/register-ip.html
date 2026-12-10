@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2563eb">
+<title>DNS-UI · Register IP</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/192.png">
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/registration.css">
+</head>
+<body class="register-shell">
+<main class="register-card">
+  <header class="register-head">
+    <img src="assets/logo.svg" width="44" height="44" alt="">
+    <div><p>DNS-UI</p><h1>Register your IP</h1></div>
+  </header>
+  <p class="register-description">Register this network’s IP address to use DNS-UI. Open this page again when your address changes.</p>
+  <dl id="address" class="register-address" hidden>
+    <dt>Current IP address</dt><dd id="current-ip" class="mono"></dd>
+  </dl>
+  <form id="register-form" class="register-form" hidden>
+    <div class="field" id="invite-field">
+      <label for="invite">Registration link or code</label>
+      <input class="input mono" id="invite" maxlength="2048" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <p class="hint">Your DNS-UI administrator can send you a link.</p>
+    </div>
+    <button class="btn btn--primary register-button" id="register-button" type="submit">Register this IP</button>
+  </form>
+  <p class="callout" id="registration-message" role="status" aria-live="polite">Checking your connection…</p>
+  <button class="btn register-button" id="install-button" type="button" hidden>Install app</button>
+  <noscript><p class="callout err">Turn on JavaScript to register your IP address.</p></noscript>
+</main>
+<script src="assets/js/register-ip.js" defer></script>
+</body>
+</html>

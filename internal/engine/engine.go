@@ -53,6 +53,7 @@ type Config struct {
 	NodeID    int64        `json:"node_id"`
 	L7        bool         `json:"l7"`
 	L4        bool         `json:"l4"`
+	XrayTUN   string       `json:"-"` // optional outbound interface of the local engine
 	Pool      []string     `json:"pool"`
 	Groups    []GroupConf  `json:"groups"`
 	Whitelist bool         `json:"whitelist"`
@@ -166,6 +167,9 @@ func (e *Engine) Apply(cfg Config) error {
 }
 
 func (e *Engine) apply(cfg Config) error {
+	if cfg.XrayTUN != "" && !ValidXrayTUN(cfg.XrayTUN) {
+		return fmt.Errorf("invalid Xray TUN interface name %q", cfg.XrayTUN)
+	}
 	c := &compiled{cfg: cfg, groups: map[int64]*GroupConf{}, clients: map[netip.Addr]*ClientConf{}, trusted: map[netip.Addr]bool{}}
 	for _, t := range cfg.Trusted {
 		if a, err := netip.ParseAddr(t); err == nil {

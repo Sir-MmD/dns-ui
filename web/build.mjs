@@ -15,7 +15,7 @@ await esbuild.build({
   logLevel: 'warning',
 });
 for (const f of readdirSync('css')) cpSync(join('css', f), join(out, 'assets', f));
-cpSync('static/logo.svg', join(out, 'assets/logo.svg'));
+for (const f of readdirSync('static')) cpSync(join('static', f), join(out, 'assets', f));
 cpSync('node_modules/flag-icons/flags/4x3', join(out, 'assets/flags'), { recursive: true });
 for (const f of readdirSync('pages')) cpSync(join('pages', f), join(out, f));
 writeFileSync(join(out, '.gitkeep'), '');

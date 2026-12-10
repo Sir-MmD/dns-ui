@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="assets/app.css">
 <style>
 .ips{ display:flex; flex-direction:column; gap:3px; font-family:var(--font-mono); font-size:calc(12.5px*var(--fs)); }
+.registered-ip{ overflow-wrap:anywhere; }
+.registration-actions{ display:flex; flex-wrap:wrap; gap:6px; }
+.registration-link{ display:grid; gap:5px; margin-top:8px; }
 .grp{ display:flex; gap:4px; flex-wrap:wrap; max-width:240px; }
 .use{ min-width:150px; }
 .use .meter{ height:5px; margin-top:5px; }
@@ -61,7 +64,19 @@
     <div class="dialog-body">
       <div class="frow"><label class="mid">Enabled</label><div><label class="switch"><input type="checkbox" id="c-on" checked><i></i></label></div></div>
       <div class="frow"><label for="c-name">Name</label><div><input class="input" id="c-name"></div></div>
-      <div class="frow"><label for="c-ips">IPs</label><div><textarea class="textarea mono" id="c-ips" rows="3" placeholder="5.112.44.10&#10;5.112.44.0/24"></textarea><div class="hint">IP or range, one per line.</div></div></div>
+      <div class="frow"><label for="c-ips">Manual IPs</label><div><textarea class="textarea mono" id="c-ips" rows="3" placeholder="198.51.100.10&#10;198.51.100.0/24"></textarea><div class="hint">One IP or range per line. Leave empty to use IP registration only.</div></div></div>
+      <div class="frow" id="c-registration" hidden><span>IP registration</span><div>
+        <p id="c-registered-ip" class="hint registered-ip" hidden></p>
+        <div class="registration-actions">
+          <button class="btn" type="button" id="c-invite">Create registration link</button>
+          <button class="btn btn--ghost" type="button" id="c-revoke" hidden>Revoke registration</button>
+        </div>
+        <div class="registration-link" id="c-invite-result" hidden>
+          <label for="c-invite-url" class="lbl">One-time link · valid for 30 minutes</label>
+          <input class="input mono" type="url" id="c-invite-url" readonly>
+          <div class="registration-actions"><button class="btn" type="button" id="c-invite-copy">Copy link</button></div>
+        </div>
+      </div></div>
       <div class="frow"><label class="mid">DNS groups</label><div>
         <div class="radios" id="c-scope"><button type="button" data-v="all" class="on">All</button><button type="button" data-v="sel">Selected</button></div>
         <div class="picker" id="picker" style="margin-top:8px" hidden>

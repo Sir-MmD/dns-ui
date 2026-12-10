@@ -200,25 +200,39 @@ start(async () => {
   // ---- API tokens ----
   inp('api-on').checked = S.api.enabled;
   inp('api-url').value = S.base_url + 'api/v1';
-  inp('api-on').addEventListener('change', () => put('settings/api', { enabled: inp('api-on').checked }).then(() => toast(inp('api-on').checked ? 'API on' : 'API off')).catch(fail));
+  inp('mcp-url').value = S.base_url + 'mcp';
+  inp('api-on').addEventListener('change', () => put('settings/api', { enabled: inp('api-on').checked }).then(() => toast(inp('api-on').checked ? 'API and MCP enabled' : 'API and MCP disabled')).catch(fail));
   $('api-copy').addEventListener('click', () => navigator.clipboard.writeText(inp('api-url').value).then(() => toast('Copied')));
+  $('mcp-copy').addEventListener('click', () => navigator.clipboard.writeText(inp('mcp-url').value).then(() => toast('Copied')));
   async function fillTokens() {
-    const ts = await get<{ id: number; name: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
-    $('toks').innerHTML = ts.length ? ts.map(t => '<tr><td>' + esc(t.name) + '</td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
-      + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>').join('')
-      : '<tr><td colspan="6" class="empty">No tokens yet</td></tr>';
+    const ts = await get<{ id: number; name: string; scope: 'rest' | 'mcp'; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
+    $('toks').innerHTML = ts.length ? ts.map(t => {
+      const mcp = t.scope === 'mcp';
+      return '<tr><td>' + esc(t.name) + '</td><td>' + (mcp ? 'MCP' : 'REST API') + '</td><td class="tok">' + (mcp ? 'dns-ui-mcp_' : 'dns-ui_') + '••••••' + esc(t.last4) + '</td>'
+        + '<td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
+        + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="empty">No tokens yet</td></tr>';
   }
   fillTokens().catch(fail);
+  const createToken = $<HTMLButtonElement>('t-create');
+  const tokenFields = [inp('t-name'), sel('t-scope'), sel('t-exp')];
   $('tok-new').addEventListener('click', () => {
-    inp('t-name').value = ''; sel('t-exp').value = '0'; $('t-out-row').hidden = true; $('t-create').hidden = false; $('t-cancel').textContent = 'Cancel';
+    inp('t-name').value = ''; sel('t-scope').value = 'rest'; sel('t-exp').value = '0';
+    tokenFields.forEach(field => { field.disabled = false; });
+    $('t-out').textContent = ''; $('t-out-row').hidden = true; createToken.hidden = false; $('t-cancel').textContent = 'Cancel';
     openModal('m-token');
   });
-  $('t-create').addEventListener('click', async () => {
+  createToken.addEventListener('click', async () => {
+    createToken.disabled = true;
+    tokenFields.forEach(field => { field.disabled = true; });
     try {
-      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, days: +sel('t-exp').value });
-      $('t-out').textContent = r.secret; $('t-out-row').hidden = false; $('t-create').hidden = true; $('t-cancel').textContent = 'Done';
-      fillTokens();
-    } catch (e) { fail(e); }
+      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, scope: sel('t-scope').value, days: +sel('t-exp').value });
+      $('t-out').textContent = r.secret; $('t-out-row').hidden = false; createToken.hidden = true; $('t-cancel').textContent = 'Done';
+      fillTokens().catch(fail);
+    } catch (e) {
+      tokenFields.forEach(field => { field.disabled = false; });
+      fail(e);
+    } finally { createToken.disabled = false; }
   });
   $('t-copy').addEventListener('click', () => navigator.clipboard.writeText($('t-out').textContent || '').then(() => toast('Token copied')));
   document.addEventListener('click', async e => {

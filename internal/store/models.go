@@ -1,8 +1,10 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"net/netip"
 	"strings"
 )
 
@@ -67,6 +69,7 @@ type Node struct {
 	APIPort     int      `json:"api_port"`
 	L7          bool     `json:"l7"`
 	L4          bool     `json:"l4"`
+	XrayTUN     string   `json:"xray_tun,omitempty"` // local node only
 	Pool        []string `json:"pool"`
 	CertSerial  string   `json:"-"`
 	CertExpires int64    `json:"cert_expires"`
@@ -79,30 +82,32 @@ type Node struct {
 
 // Client is a whitelisted user (used only when the whitelist is on).
 type Client struct {
-	ID          int64    `json:"id"`
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	IPs         []string `json:"ips"`
-	AllGroups   bool     `json:"all_groups"`
-	Groups      []int64  `json:"groups"`
-	LimitGB     float64  `json:"limit_gb"`
-	SpeedMbps   float64  `json:"speed_mbps"`
-	Reset       string   `json:"reset"` // never, month, week, day
-	Expires     string   `json:"expires"`
-	UsedBytes   int64    `json:"used_bytes"`
-	PeriodStart int64    `json:"period_start"`
-	Created     int64    `json:"created"`
+	ID                  int64    `json:"id"`
+	Name                string   `json:"name"`
+	Enabled             bool     `json:"enabled"`
+	IPs                 []string `json:"ips"`
+	RegisteredIP        string   `json:"registered_ip,omitempty"`
+	RegistrationEnabled bool     `json:"registration_enabled,omitempty"`
+	AllGroups           bool     `json:"all_groups"`
+	Groups              []int64  `json:"groups"`
+	LimitGB             float64  `json:"limit_gb"`
+	SpeedMbps           float64  `json:"speed_mbps"`
+	Reset               string   `json:"reset"` // never, month, week, day
+	Expires             string   `json:"expires"`
+	UsedBytes           int64    `json:"used_bytes"`
+	PeriodStart         int64    `json:"period_start"`
+	Created             int64    `json:"created"`
 }
 
 // ---- nodes ----
 
-const nodeCols = `id,name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created`
+const nodeCols = `id,name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created,xray_tun`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var local, en, l7, l4, joined int
 	var pool, info string
-	if err := sc.Scan(&n.ID, &n.Name, &local, &en, &n.Addr, &n.Addr6, &n.APIPort, &l7, &l4, &pool, &n.CertSerial, &n.CertExpires, &n.JoinHash, &n.JoinExpires, &joined, &info, &n.Created); err != nil {
+	if err := sc.Scan(&n.ID, &n.Name, &local, &en, &n.Addr, &n.Addr6, &n.APIPort, &l7, &l4, &pool, &n.CertSerial, &n.CertExpires, &n.JoinHash, &n.JoinExpires, &joined, &info, &n.Created, &n.XrayTUN); err != nil {
 		return nil, err
 	}
 	n.Local, n.Enabled, n.L7, n.L4, n.Joined = local == 1, en == 1, l7 == 1, l4 == 1, joined == 1
@@ -153,17 +158,17 @@ func (d *DB) SaveNode(n *Node) error {
 	}
 	if n.ID == 0 {
 		n.Created = now()
-		res, err := d.W.Exec(`INSERT INTO nodes(name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, n.Name, b2i(n.Local), b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool),
-			n.CertSerial, n.CertExpires, n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.Created)
+		res, err := d.W.Exec(`INSERT INTO nodes(name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created,xray_tun)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, n.Name, b2i(n.Local), b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool),
+			n.CertSerial, n.CertExpires, n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.Created, n.XrayTUN)
 		if err != nil {
 			return uniq(err, "a node with this name exists")
 		}
 		n.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE nodes SET name=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,join_hash=?,join_expires=?,joined=?,info=? WHERE id=?`,
-		n.Name, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.ID)
+	_, err := d.W.Exec(`UPDATE nodes SET name=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,join_hash=?,join_expires=?,joined=?,info=?,xray_tun=? WHERE id=?`,
+		n.Name, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.XrayTUN, n.ID)
 	return uniq(err, "a node with this name exists")
 }
 
@@ -269,13 +274,13 @@ func (d *DB) DeleteGroup(id int64) error {
 
 // ---- clients ----
 
-const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created`
+const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created,registered_ip,(registration_invite_hash<>'' OR registration_key_hash<>'')`
 
 func scanClient(sc interface{ Scan(...any) error }) (*Client, error) {
 	var c Client
 	var en, all int
 	var ips, grp string
-	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart, &c.Created); err != nil {
+	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart, &c.Created, &c.RegisteredIP, &c.RegistrationEnabled); err != nil {
 		return nil, err
 	}
 	c.Enabled, c.AllGroups = en == 1, all == 1
@@ -316,22 +321,27 @@ func (d *DB) Client(id int64) (*Client, error) {
 }
 
 func (d *DB) SaveClient(c *Client) error {
-	if c.ID == 0 {
-		c.Created = now()
-		if c.PeriodStart == 0 {
-			c.PeriodStart = c.Created
-		}
-		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart, c.Created)
-		if err != nil {
+	return d.Tx(context.Background(), func(tx *sql.Tx) error {
+		if err := checkClientIPs(tx, c.ID, c.IPs, netip.Addr{}); err != nil {
 			return err
 		}
-		c.ID, _ = res.LastInsertId()
-		return nil
-	}
-	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=? WHERE id=?`,
-		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.ID)
-	return err
+		if c.ID == 0 {
+			c.Created = now()
+			if c.PeriodStart == 0 {
+				c.PeriodStart = c.Created
+			}
+			res, err := tx.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart, c.Created)
+			if err != nil {
+				return err
+			}
+			c.ID, _ = res.LastInsertId()
+			return nil
+		}
+		_, err := tx.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=? WHERE id=?`,
+			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.ID)
+		return err
+	})
 }
 
 // AddClientUsage adds bytes to clients' usage counters.

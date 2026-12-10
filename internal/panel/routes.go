@@ -170,8 +170,9 @@ func (w *webServer) routes() []route {
 			Returns: `{"id": 2, "name": "node-nl", ..., "install": "f=$(mktemp) && curl -fsSLk -o \"$f\" 'https://panel.example.com:2053/secret/node.sh' && echo \"…  $f\" | sha256sum -c --quiet && bash \"$f\" --join …; rm -f \"$f\""}`,
 			h:       w.saveNode},
 		{Method: "PUT", Path: "/nodes/{id}", Group: "Nodes", Title: "Change a node", Auth: admin,
-			Desc:   "Replaces the node's settings: send every field, as GET /nodes/{id} gives it. For the panel itself (local) only l7, l4, pool and addr6 change.",
-			Params: []param{idParam}, Body: `{"name": "node-nl", "addr": "203.0.113.11", "api_port": 2097, "enabled": true, "l7": true, "l4": true, "pool": ["203.0.113.21", "203.0.113.22"]}`, Returns: nodeJSON, h: w.saveNode},
+			Desc:   "Replaces the node's settings: send every field, as GET /nodes/{id} gives it. The local node accepts l7, l4, pool, addr6 and xray_tun.",
+			Params: []param{idParam, p("xray_tun", "body", "string", false, "The local Xray TUN interface. An empty string restores direct forwarding. Omit to keep the current setting.")},
+			Body:   `{"name": "node-nl", "addr": "203.0.113.11", "api_port": 2097, "enabled": true, "l7": true, "l4": true, "pool": ["203.0.113.21", "203.0.113.22"]}`, Returns: nodeJSON, h: w.saveNode},
 		{Method: "PATCH", Path: "/nodes/{id}", Group: "Nodes", Title: "Turn a node on or off", Auth: admin, Desc: "A node that is off gets no traffic; its groups stay.",
 			Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: okJSON, h: w.toggleNode},
 		{Method: "DELETE", Path: "/nodes/{id}", Group: "Nodes", Title: "Delete a node", Auth: admin, Desc: "Refused while DNS groups forward to it. Its certificate stops working at once; uninstall it on the server with dns-ui, option 9.", Params: []param{idParam}, Returns: okJSON, h: w.deleteNode},
@@ -191,7 +192,7 @@ func (w *webServer) routes() []route {
 		{Method: "POST", Path: "/clients", Group: "Clients", Title: "Add a client", Auth: admin,
 			Params: []param{
 				p("name", "body", "string", true, ""), p("enabled", "body", "boolean", false, ""),
-				p("ips", "body", "string[]", true, "IP addresses or ranges (198.51.100.0/24); one IP belongs to one client"),
+				p("ips", "body", "string[]", false, "manual IPs or ranges (198.51.100.0/24); may be empty for clients that register their own IP"),
 				p("all_groups", "body", "boolean", false, "use every DNS group (also when groups is empty)"),
 				p("groups", "body", "integer[]", false, "the DNS groups it may use"),
 				p("limit_gb", "body", "number", false, "data per period, 0 for no limit"),
@@ -206,6 +207,12 @@ func (w *webServer) routes() []route {
 		{Method: "PATCH", Path: "/clients/{id}", Group: "Clients", Title: "Turn a client on or off", Auth: admin, Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: clientJSON, h: w.toggleClient},
 		{Method: "DELETE", Path: "/clients/{id}", Group: "Clients", Title: "Delete a client", Auth: admin, Desc: "Its IPs can no longer use the resolver.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClient},
 		{Method: "POST", Path: "/clients/{id}/reset", Group: "Clients", Title: "Reset usage", Auth: admin, Desc: "Sets the client's used data to zero and starts a new period.", Params: []param{idParam}, Returns: clientJSON, h: w.resetClient},
+		{Method: "POST", Path: "/clients/{id}/registration", Group: "Clients", Title: "Create a registration link", Auth: admin,
+			Desc:   "Creates a one-use HTTPS link valid for 30 minutes. The recipient can register the source IP of their connection for this client, then update it from the same browser.",
+			Params: []param{idParam}, Returns: `{"url":"https://panel.example.com:2053/.well-known/dns-ui-register/#…","expires":1796558200}`, h: w.createClientInvite},
+		{Method: "DELETE", Path: "/clients/{id}/registration", Group: "Clients", Title: "Revoke IP registration", Auth: admin,
+			Desc:   "Invalidates the client's pending link and browser registration, and removes its registered IP. Manual IPs stay in use.",
+			Params: []param{idParam}, Returns: okJSON, h: w.revokeClientInvite},
 
 		// ---- logs ----
 		{Method: "GET", Path: "/logs/info", Group: "Logs", Title: "Log storage", Auth: admin, Desc: "Database size, free disk, growth per month, row counts and warnings of the last 24 hours.",
@@ -289,11 +296,12 @@ func (w *webServer) routes() []route {
 
 		// ---- API tokens ----
 		{Method: "GET", Path: "/tokens", Group: "API tokens", Title: "List tokens", Auth: admin, Desc: "Only the last 4 characters of each token are kept.",
-			Returns: `[{"id": 1, "name": "billing", "last4": "x9Qa", "created": 1796500000, "last_used": 1796559600, "expires": 0}]`, h: w.listTokens},
+			Returns: `[{"id": 1, "name": "billing", "scope": "rest", "last4": "x9Qa", "created": 1796500000, "last_used": 1796559600, "expires": 0}]`, h: w.listTokens},
 		{Method: "POST", Path: "/tokens", Group: "API tokens", Title: "New token", Auth: admin, Desc: "The secret is shown in this answer only.",
-			Params:  []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end")},
+			Params: []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end"),
+				p("scope", "body", "string", false, "rest for the REST API (default), or mcp for the read-only MCP endpoint")},
 			Body:    `{"name": "billing", "days": 365}`,
-			Returns: `{"token": {"id": 2, "name": "billing", "last4": "x9Qa", "created": 1796559600, "last_used": 0, "expires": 1828095600}, "secret": "dns-ui_…"}`, h: w.newToken},
+			Returns: `{"token": {"id": 2, "name": "billing", "scope": "rest", "last4": "x9Qa", "created": 1796559600, "last_used": 0, "expires": 1828095600}, "secret": "dns-ui_…"}`, h: w.newToken},
 		{Method: "DELETE", Path: "/tokens/{id}", Group: "API tokens", Title: "Revoke a token", Auth: admin, Params: []param{idParam}, Returns: okJSON, h: w.deleteToken},
 
 		// ---- update ----

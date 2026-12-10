@@ -21,10 +21,12 @@ Gemini and Spotify.
 - Domains, wildcards, regex and geosite categories
 - Layer 7 (SNI) and Layer 4 (port) forwarding
 - Remote nodes over mutual TLS, added with one command
+- Optional Xray-core TUN forwarding from the panel server
 - Client whitelist with data limits, speed caps and expiry dates
+- Installable client IP registration page with one-time enrollment links
 - Live stats and searchable logs
 - Let's Encrypt for a domain or a plain IP, two-factor sign-in, Telegram alerts and backups
-- One-click updates and a full REST API
+- One-click updates, a full REST API and a read-only MCP endpoint
 - Install script, or a Docker image for amd64 and arm64
 
 <table>
@@ -89,6 +91,13 @@ and `DNS_UI_EMAIL` turn on HTTPS. Layer 4 needs IP forwarding on the host:
 In the panel, open **Nodes > Add node** and run the command it shows as root on
 the new server. The command is valid for 30 minutes. The panel server itself can
 forward too, as "This server".
+
+## Forwarding through Xray-core
+
+Forward selected DNS groups through an Xray-core TUN interface on **This
+server**. Xray-core runs on the Linux host and provides the outbound connection
+for those groups. Follow the [Xray-core TUN setup](docs/xray-tun.md) before
+enabling this option in the panel.
 
 ## How it works
 
@@ -161,7 +170,20 @@ Update the panel from **Settings > Update** or by running the install command ag
 own, one at a time, including any that were offline once they are back. Nodes in
 Docker update by pulling their image.
 
-## API
+## Client IP registration
+
+With HTTPS and whitelist mode enabled, open or add a client under **Clients**
+and choose **Create registration link**. Send the one-time link to the client.
+It expires after 30 minutes. The client can register the address seen by DNS-UI
+and install the page from their browser. The browser can update that address
+for 180 days while its registration cookie is present.
+
+Serve the page directly from DNS-UI so it sees the client's network address.
+Updating replaces the previous registered IP. The client's manual IPs, group
+permissions and limits still apply. Use **Revoke registration** in **Clients**
+to remove the registered address and revoke browser access.
+
+## API and MCP
 
 Create a token in **Settings > API** and send it as a bearer token:
 
@@ -170,6 +192,9 @@ curl -H "Authorization: Bearer $TOKEN" https://panel.example.com:2053/secret/api
 ```
 
 The **API** page in the panel documents every call.
+
+MCP clients can use a dedicated token from **Settings > API** to read DNS status,
+routing groups and node health over Streamable HTTP. See the [MCP setup](docs/mcp.md).
 
 ## Building from source
 

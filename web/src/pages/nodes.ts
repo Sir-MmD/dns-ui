@@ -4,6 +4,7 @@ interface Port { proto: string; from: number; to?: number }
 interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean; updating?: boolean; update_error?: string; docker?: boolean }
 interface Node {
   id: number; name: string; local: boolean; enabled: boolean; addr: string; addr6: string; api_port: number; l7: boolean; l4: boolean; pool: string[];
+  xray_tun?: string;
   cert_expires: number; join_expires: number; joined: boolean; cc: string; live: Live; traffic_24h: number;
   pool_use: Record<string, { group: string; ports: Port[] }[]>; detected: string[]; install?: string; install_docker?: string;
 }
@@ -19,6 +20,7 @@ start(async () => {
     if (!n.enabled) return '<span class="st" style="color:var(--text-3)"><span class="dot"></span>Off</span>';
     if (!n.joined) return '<span class="st" style="color:var(--warn)"><span class="dot dot--warn dot--live"></span>Waiting to join</span>';
     if (l.status === 'ok') return '<span class="st" style="color:var(--text-2)"><span class="dot dot--ok dot--live"></span>Online</span>';
+    if (n.local && n.xray_tun && l.status === 'warn') return '<span class="st" style="color:var(--warn)"><span class="dot dot--warn"></span>TUN unavailable</span>';
     const late = l.last_seen ? Math.round(Date.now() / 1000 - l.last_seen) : 0;
     if (l.status === 'warn') return '<span class="st" style="color:var(--warn)"><span class="dot dot--warn dot--live"></span>No contact ' + late + ' s</span>';
     return '<span class="st" style="color:var(--error)"><span class="dot dot--error dot--live"></span>' + (l.last_seen ? 'Down ' + duration(late) : 'Not reachable') + '</span>';
@@ -30,6 +32,7 @@ start(async () => {
     const cls = !n.enabled ? '' : (!n.joined || l.status === 'warn') ? ' warn' : l.status === 'down' ? ' warn' : '';
     const certDays = n.cert_expires ? Math.floor((n.cert_expires - Date.now() / 1000) / 86400) : 0;
     let foot = n.local ? 'Runs on the panel server' : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
+    if (n.local && n.xray_tun) foot = l.error ? esc(l.error) : 'Xray TUN · ' + esc(n.xray_tun);
     if (l.updating) foot = '<span style="color:var(--info)">Updating to ' + esc(status ? status.version : '') + '…</span>';
     else if (l.update_error) foot += ' · <span style="color:var(--warn)" title="' + esc(l.update_error) + '">update failed</span>';
     else if (vwarn && l.docker && !n.local) foot += ' · <span style="color:var(--warn)" title="docker compose pull &amp;&amp; docker compose up -d">pull the new image</span>';
@@ -111,6 +114,8 @@ start(async () => {
     inp('n-name').value = n ? n.name : ''; inp('n-addr').value = n ? n.addr : '';
     inp('n-port').value = String(n && n.api_port ? n.api_port : 2097);
     inp('n-l7').checked = n ? n.l7 : true; inp('n-l4').checked = n ? n.l4 : false;
+    inp('n-xray').value = n?.xray_tun || '';
+    $('n-xray-row').hidden = !n?.local;
     pool = n ? n.pool.slice() : [];
     inp('n-name').disabled = !!(n && n.local); inp('n-addr').disabled = !!(n && n.local);
     $('n-port-row').hidden = !!(n && (n.local || n.joined));
@@ -129,7 +134,7 @@ start(async () => {
   });
   $('n-save').addEventListener('click', async () => {
     const pending = inp('n-pool-q').value.trim(); if (pending) { commitPool(pending); inp('n-pool-q').value = ''; }
-    const body = { name: inp('n-name').value, addr: inp('n-addr').value, enabled: inp('n-on').checked, l7: inp('n-l7').checked, l4: inp('n-l4').checked, pool, api_port: +inp('n-port').value || 2097 };
+    const body = { name: inp('n-name').value, addr: inp('n-addr').value, enabled: inp('n-on').checked, l7: inp('n-l7').checked, l4: inp('n-l4').checked, pool, api_port: +inp('n-port').value || 2097, xray_tun: self?.local ? inp('n-xray').value.trim() : undefined };
     try {
       if (self) {
         await put('nodes/' + self.id, body);

@@ -99,7 +99,7 @@ func (w *webServer) overview(rw http.ResponseWriter, r *http.Request) {
 		}
 		if s.gen.Whitelist {
 			for _, c := range s.clients {
-				for _, ip := range c.IPs {
+				for _, ip := range c.EffectiveIPs() {
 					if seen[ip] {
 						th++
 						break

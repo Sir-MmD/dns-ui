@@ -29,16 +29,17 @@ import (
 const sessionCookie = "dns-ui-session"
 
 type webServer struct {
-	p      *Panel
-	mu     sync.Mutex
-	srvs   []*http.Server
-	lns    []net.Listener
-	base   string
-	tls    bool
-	fails  sync.Map // tryKey -> *failCount
-	swept  time.Time
-	totp   sync.Map // admin id -> last two-factor time step used, so a code works once
-	static fs.FS
+	p                   *Panel
+	mu                  sync.Mutex
+	srvs                []*http.Server
+	lns                 []net.Listener
+	base                string
+	tls                 bool
+	registrationEnabled bool
+	fails               sync.Map // tryKey -> *failCount
+	swept               time.Time
+	totp                sync.Map // admin id -> last two-factor time step used, so a code works once
+	static              fs.FS
 }
 
 type failCount struct {
@@ -79,6 +80,11 @@ func (w *webServer) start() error {
 	}}
 
 	main := http.NewServeMux()
+	w.registrationEnabled = !strings.HasPrefix(w.base, registrationPath) &&
+		(doh == nil || (doh.Port != 0 && doh.Port != gen.Port) || !reservesRegistrationPath(dohPath(doh)))
+	if w.registrationEnabled {
+		main.Handle(registrationPath, http.StripPrefix(strings.TrimSuffix(registrationPath, "/"), w.registration()))
+	}
 	if err := handle(main, w.base, http.StripPrefix(strings.TrimSuffix(w.base, "/"), w.app())); err != nil {
 		return fmt.Errorf("panel path %q: %w", w.base, err)
 	}
@@ -236,6 +242,7 @@ var pages = map[string]string{"/": "index.html", "/dns": "dns.html", "/nodes": "
 // app serves everything under the panel path.
 func (w *webServer) app() http.Handler {
 	api := w.api()
+	mcp := w.mcpHandler()
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "" {
@@ -245,6 +252,8 @@ func (w *webServer) app() http.Handler {
 		switch {
 		case strings.HasPrefix(p, "/api/"):
 			api.ServeHTTP(rw, r)
+		case p == "/mcp":
+			mcp.ServeHTTP(rw, r)
 		case strings.HasPrefix(p, "/assets/"):
 			w.asset(rw, r, strings.TrimPrefix(p, "/"))
 		case p == "/login":
@@ -287,6 +296,10 @@ func (w *webServer) asset(rw http.ResponseWriter, r *http.Request, name string) 
 		rw.Header().Set("Content-Type", "image/svg+xml")
 	case ".woff2":
 		rw.Header().Set("Content-Type", "font/woff2")
+	case ".webmanifest":
+		rw.Header().Set("Content-Type", "application/manifest+json")
+	case ".png":
+		rw.Header().Set("Content-Type", "image/png")
 	}
 	rw.Header().Set("Cache-Control", "no-cache")
 	rw.Write(b)
@@ -470,7 +483,7 @@ func (w *webServer) authed(h http.HandlerFunc) http.HandlerFunc {
 				writeErr(rw, 403, "the API is turned off in Settings > API")
 				return
 			}
-			if !w.p.DB.CheckToken(strings.TrimPrefix(auth, "Bearer ")) {
+			if !w.p.DB.CheckToken(strings.TrimPrefix(auth, "Bearer "), store.TokenScopeREST) {
 				writeErr(rw, 401, "invalid token")
 				return
 			}

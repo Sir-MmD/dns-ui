@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"errors"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -95,23 +96,6 @@ func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 			c.IPs = append(c.IPs, v)
 		}
 	}
-	if len(c.IPs) == 0 {
-		writeErr(rw, 400, "enter at least one IP")
-		return
-	}
-	// the same IP may belong to one client only
-	others, _ := w.p.DB.Clients()
-	for _, o := range others {
-		if o.ID == c.ID {
-			continue
-		}
-		for _, ip := range o.IPs {
-			if seen[ip] {
-				writeErr(rw, 400, ip+" already belongs to "+o.Name)
-				return
-			}
-		}
-	}
 	c.AllGroups = in.AllGroups || len(in.Groups) == 0
 	c.Groups = []int64{}
 	if !c.AllGroups {
@@ -145,7 +129,12 @@ func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := w.p.DB.SaveClient(c); err != nil {
-		writeErr(rw, 500, err.Error())
+		var conflict *store.ClientIPConflict
+		if errors.As(err, &conflict) {
+			writeErr(rw, 400, conflict.Error())
+		} else {
+			writeErr(rw, 500, err.Error())
+		}
 		return
 	}
 	w.p.Rebuild()
@@ -171,7 +160,10 @@ func (w *webServer) toggleClient(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.Enabled = in.Enabled
-	w.p.DB.SaveClient(c)
+	if err := w.p.DB.SaveClient(c); err != nil {
+		writeErr(rw, 500, err.Error())
+		return
+	}
 	w.p.Rebuild()
 	state := "disabled"
 	if in.Enabled {

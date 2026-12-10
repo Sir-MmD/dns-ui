@@ -328,8 +328,14 @@ func (m *nodeManager) live(n *store.Node) Live {
 		for _, a := range engine.LocalAddrs() {
 			addrs = append(addrs, a.String())
 		}
-		return Live{Status: "ok", LastSeen: time.Now().Unix(), Version: versionString(), Started: m.p.Started.Unix(), Addrs: addrs,
+		live := Live{Status: "ok", LastSeen: time.Now().Unix(), Version: versionString(), Started: m.p.Started.Unix(), Addrs: addrs,
 			Open: m.local.open, L4Maps: m.local.maps, Spark: m.local.spark.get(), Synced: true, Docker: dockerImage()}
+		if n.XrayTUN != "" {
+			if err := engine.XrayTUNError(n.XrayTUN); err != nil {
+				live.Status, live.Error = "warn", err.Error()
+			}
+		}
+		return live
 	}
 	if !n.Enabled {
 		return Live{Status: "off", Spark: []int64{}}

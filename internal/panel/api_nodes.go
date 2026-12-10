@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sir-MmD/dns-ui/internal/engine"
 	"github.com/Sir-MmD/dns-ui/internal/node"
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
@@ -128,7 +129,10 @@ func (w *webServer) getNode(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
-	var in store.Node
+	var in struct {
+		store.Node
+		XrayTUN *string `json:"xray_tun"`
+	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(rw, 400, err.Error())
 		return
@@ -143,6 +147,14 @@ func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		n = &store.Node{Enabled: true, APIPort: 2097}
+	}
+	if in.XrayTUN != nil {
+		name := strings.TrimSpace(*in.XrayTUN)
+		if name != "" && (!n.Local || !engine.ValidXrayTUN(name)) {
+			writeErr(rw, 400, "enter a valid Xray TUN interface name on This server")
+			return
+		}
+		n.XrayTUN = name
 	}
 	if !n.Local {
 		n.Name = strings.TrimSpace(in.Name)
