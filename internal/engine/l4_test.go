@@ -23,14 +23,14 @@ func TestRulesetDirectAndTunnel(t *testing.T) {
 	if !groups[1] {
 		t.Fatal("expected group 1 in ruleset")
 	}
-	if strings.Contains(s, "chain tun_mark") {
-		t.Fatal("did not expect tun_mark chain for direct-only L4 config")
+	if strings.Contains(s, "chain tun_mark") || strings.Contains(s, "chain l4_tun") {
+		t.Fatal("did not expect tun_mark/l4_tun chains for direct-only L4 config")
 	}
 	if !strings.Contains(s, "ct mark set 0x0d5e0001") {
 		t.Fatalf("expected direct ct mark in ruleset:\n%s", s)
 	}
-	if !strings.Contains(s, "ct mark & 0xfffe0000 == 0x0d5e0000 masquerade") {
-		t.Fatalf("expected combined mask in l4_post:\n%s", s)
+	if !strings.Contains(s, "ct mark & 0xffff0000 == 0x0d5f0000 drop") {
+		t.Fatalf("expected stale TUN flow drop guard in direct-only ruleset:\n%s", s)
 	}
 
 	mixedCfg := Config{
@@ -50,13 +50,34 @@ func TestRulesetDirectAndTunnel(t *testing.T) {
 	if !mgroups[1] || !mgroups[2] {
 		t.Fatalf("expected both groups active, got %v", mgroups)
 	}
-	if !strings.Contains(ms, "chain tun_mark") {
-		t.Fatalf("expected tun_mark chain in mixed ruleset:\n%s", ms)
+	for _, want := range []string{
+		"chain tun_mark",
+		"chain l4_tun",
+		"chain l4_input",
+		"ct mark set 0x0d5f0005",
+		`ct mark 0x0d5f0005 ct direction original oifname "xray5" meta oifkind "tun" return`,
+		`ct mark 0x0d5f0005 ct direction reply iifname "xray5" meta iifkind "tun" return`,
+		`ct mark & 0xffff0000 == 0x0d5f0000 meta oifkind "tun" masquerade`,
+		`ct direction original ct status dnat ct mark & 0xffff0000 == 0x0d5f0000 meta mark set ct mark`,
+	} {
+		if !strings.Contains(ms, want) {
+			t.Fatalf("missing %q in mixed ruleset:\n%s", want, ms)
+		}
 	}
-	if !strings.Contains(ms, "ct mark set 0x0d5f0005") {
-		t.Fatalf("expected xray ct mark in mixed ruleset:\n%s", ms)
+}
+
+func TestValidTUNName(t *testing.T) {
+	for _, good := range []string{"xray0", "tun-us_1", "dnsui.tun2"} {
+		if !ValidTUNName(good) {
+			t.Errorf("expected %q valid", good)
+		}
 	}
-	if !strings.Contains(ms, "ct direction original ct mark & 0xffff0000 == 0x0d5f0000 meta mark set ct mark") {
-		t.Fatalf("expected meta mark propagation in tun_mark:\n%s", ms)
+	for _, bad := range []string{"", "-xray", "waytoolonginterfacename", "xray 0", "xray;rm"} {
+		if ValidTUNName(bad) {
+			t.Errorf("expected %q invalid", bad)
+		}
+	}
+	if err := VerifyTUN("nonexistent_tun99"); err == nil {
+		t.Fatal("expected VerifyTUN error for missing interface")
 	}
 }

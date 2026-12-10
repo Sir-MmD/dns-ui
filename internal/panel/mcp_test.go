@@ -135,6 +135,35 @@ func TestPanelMCPIntegration(t *testing.T) {
 		t.Fatalf("expected read-only error, got %s", rob)
 	}
 
+	// Cross-origin POST /mcp is blocked (403)
+	xoReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":8,"method":"ping"}`))
+	xoReq.Header.Set("Content-Type", "application/json")
+	xoReq.Header.Set("Authorization", "Bearer "+tok)
+	xoReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	xoRW := httptest.NewRecorder()
+	app.ServeHTTP(xoRW, xoReq)
+	if xoRW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin /mcp request, got %d", xoRW.Code)
+	}
+
+	// MCP-scoped token succeeds on /mcp, rejected on REST /api/v1/clients
+	_ = p.DB.PutJSON(config.KeyMCP, config.MCP{Enabled: true, ReadOnly: false})
+	_, mcpTok, err := p.DB.NewTokenScoped("mcp-only", store.TokenScopeMCP, 0)
+	if err != nil {
+		t.Fatalf("NewTokenScoped: %v", err)
+	}
+	mrw, mresp := postMCP(app, mcpTok, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+	if mrw.Code != http.StatusOK || mresp.Error != nil {
+		t.Fatalf("mcp-scoped token failed on /mcp: %d %+v", mrw.Code, mresp.Error)
+	}
+	restReq := httptest.NewRequest(http.MethodGet, "/api/v1/clients", nil)
+	restReq.Header.Set("Authorization", "Bearer "+mcpTok)
+	restRW := httptest.NewRecorder()
+	app.ServeHTTP(restRW, restReq)
+	if restRW.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when using MCP-scoped token on REST API, got %d", restRW.Code)
+	}
+
 	// Disabled MCP returns 403
 	_ = p.DB.PutJSON(config.KeyMCP, config.MCP{Enabled: false, ReadOnly: false})
 	drw, _ := postMCP(app, tok, `{"jsonrpc":"2.0","id":7,"method":"ping"}`)

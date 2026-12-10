@@ -23,14 +23,44 @@ import (
 
 func (w *webServer) mcpHandler() http.HandlerFunc {
 	srv := w.mcpServer()
-	authed := w.authed(srv.ServeHTTP)
-	return func(rw http.ResponseWriter, r *http.Request) {
+	cop := http.NewCrossOriginProtection()
+	h := cop.Handler(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if !config.LoadMCP(w.p.DB).Enabled {
 			writeErr(rw, http.StatusForbidden, "the MCP server is turned off in Settings > API")
 			return
 		}
-		authed(rw, r)
-	}
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			if !config.LoadAPI(w.p.DB).Enabled {
+				writeErr(rw, http.StatusForbidden, "the API is turned off in Settings > API")
+				return
+			}
+			tok := strings.TrimPrefix(auth, "Bearer ")
+			if !w.p.DB.CheckTokenScope(tok, store.TokenScopeMCP) {
+				rw.Header().Set("WWW-Authenticate", "Bearer")
+				writeErr(rw, http.StatusUnauthorized, "invalid token")
+				return
+			}
+			a, err := w.p.DB.FirstAdmin()
+			if err != nil {
+				writeErr(rw, http.StatusInternalServerError, "no admin")
+				return
+			}
+			srv.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), adminKey, a.ID)))
+			return
+		}
+		id, ok := w.session(r)
+		if !ok {
+			rw.Header().Set("WWW-Authenticate", "Bearer")
+			writeErr(rw, http.StatusUnauthorized, "sign in first")
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("X-DNS-UI") != "1" {
+			writeErr(rw, http.StatusForbidden, "missing request header")
+			return
+		}
+		srv.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), adminKey, id)))
+	}))
+	return h.ServeHTTP
 }
 
 func (w *webServer) mcpServer() *mcp.Server {

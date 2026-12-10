@@ -99,7 +99,11 @@ var migrations = []string{
 	ALTER TABLE clients ADD COLUMN auth_token_hash TEXT NOT NULL DEFAULT '';
 	ALTER TABLE clients ADD COLUMN auth_last4 TEXT NOT NULL DEFAULT '';
 	ALTER TABLE clients ADD COLUMN auth_max_ips INTEGER NOT NULL DEFAULT 1;
-	ALTER TABLE clients ADD COLUMN auth_last_seen INTEGER NOT NULL DEFAULT 0;`,
+	ALTER TABLE clients ADD COLUMN auth_last_seen INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE clients ADD COLUMN auth_ips TEXT NOT NULL DEFAULT '[]';
+	CREATE TABLE client_auth_sessions (token_hash TEXT PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+		created INTEGER NOT NULL, expires INTEGER NOT NULL);
+	ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {

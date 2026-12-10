@@ -1,10 +1,11 @@
-// Standalone PWA script for client IP self-registration (never imports admin common.ts).
+// Standalone PWA script for client IP self-registration using HttpOnly cookie sessions.
 interface AuthStatus {
   name: string;
   enabled: boolean;
   blocked: boolean;
   throttled: boolean;
   ips: string[];
+  auth_ips?: string[];
   ccs: string[];
   max_ips: number;
   authorized: boolean;
@@ -20,7 +21,6 @@ interface AuthStatus {
   dns: { ipv4?: string; ipv6?: string; doh?: string; dot?: string };
 }
 
-const TOK_KEY = 'dnsui_cauth_token';
 const AUTO_KEY = 'dnsui_cauth_auto';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -39,13 +39,17 @@ function flagImg(cc: string): string {
 
 async function req<T>(path: string, body?: unknown): Promise<T> {
   const init: RequestInit = body !== undefined
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : { method: 'GET' };
+    ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : { method: 'GET', credentials: 'same-origin' };
   const r = await fetch(path, init);
   const txt = await r.text();
   let data: any = null;
   try { data = txt ? JSON.parse(txt) : null; } catch { /* ignore */ }
-  if (!r.ok) throw new Error((data && data.error) || txt || r.statusText);
+  if (!r.ok) {
+    const err: any = new Error((data && data.error) || txt || r.statusText);
+    err.status = r.status;
+    throw err;
+  }
   return data as T;
 }
 
@@ -88,10 +92,17 @@ function render(s: AuthStatus) {
   }
 
   $('a-manual-box').hidden = !s.allow_manual_ip || !s.enabled || s.blocked;
-  $('a-slots').textContent = s.ips.length + ' / ' + s.max_ips;
+  const authSet = new Set(s.auth_ips || []);
+  $('a-slots').textContent = authSet.size + ' / ' + s.max_ips + ' dynamic';
   $('a-ips').innerHTML = s.ips.length
-    ? s.ips.map((ip, i) => '<div class="ip-item' + (ip === s.detected_ip ? ' cur' : '') + '"><span>' + flagImg(s.ccs[i] || '') + ' ' + esc(ip) + '</span>'
-      + '<button type="button" data-rm="' + esc(ip) + '" title="Remove" aria-label="Remove ' + esc(ip) + '">&times;</button></div>').join('')
+    ? s.ips.map((ip, i) => {
+      const canRm = authSet.has(ip);
+      return '<div class="ip-item' + (ip === s.detected_ip ? ' cur' : '') + '"><span>' + flagImg(s.ccs[i] || '') + ' ' + esc(ip) + '</span>'
+        + (canRm
+          ? '<button type="button" data-rm="' + esc(ip) + '" title="Remove" aria-label="Remove ' + esc(ip) + '">&times;</button>'
+          : '<span class="muted" style="font-family:var(--font-sans);font-size:11px">static</span>')
+        + '</div>';
+    }).join('')
     : '<div class="muted">No authorized IPs yet. Tap Authorize This IP above.</div>';
 
   if (s.limit_gb > 0) {
@@ -142,36 +153,36 @@ function render(s: AuthStatus) {
     }
   } catch { /* ignore */ }
 
+  // Clear legacy localStorage secret if present from an older version.
+  try { localStorage.removeItem('dnsui_cauth_token'); } catch { /* ignore */ }
+
   const params = new URLSearchParams(location.search);
   const hashTok = location.hash.startsWith('#t=') ? decodeURIComponent(location.hash.slice(3)) : '';
-  const urlTok = params.get("t") || hashTok;
-  if (urlTok) {
-    localStorage.setItem(TOK_KEY, urlTok.trim());
+  const urlTok = (hashTok || params.get("t") || '').trim();
+  if (urlTok || location.hash) {
     history.replaceState(null, '', location.pathname);
   }
 
-  let token = localStorage.getItem(TOK_KEY) || '';
   const autoBox = $<HTMLInputElement>('a-auto');
   autoBox.checked = localStorage.getItem(AUTO_KEY) === '1';
   autoBox.addEventListener('change', () => { localStorage.setItem(AUTO_KEY, autoBox.checked ? '1' : '0'); });
 
-  async function loadStatus(autoRegister: boolean) {
-    if (!token) { $('a-login').hidden = false; $('a-app').hidden = true; return; }
+  async function loadStatus(enrollToken: string, autoRegister: boolean) {
     try {
-      const s = await req<AuthStatus>('api/status', { token });
+      const s = await req<AuthStatus>('api/status', enrollToken ? { token: enrollToken } : {});
       render(s);
       if (autoRegister && autoBox.checked && !s.authorized && s.enabled && !s.blocked) {
-        const updated = await req<AuthStatus>('api/register', { token });
+        const updated = await req<AuthStatus>('api/register', {});
         render(updated);
         showMsg('IP automatically authorized: ' + updated.detected_ip, true);
       }
     } catch (e: any) {
-      localStorage.removeItem(TOK_KEY);
-      token = '';
       $('a-login').hidden = false;
       $('a-app').hidden = true;
-      $('a-login-err').textContent = e.message || String(e);
-      $('a-login-err').hidden = false;
+      if (enrollToken || (e && e.status !== 401)) {
+        $('a-login-err').textContent = e.message || String(e);
+        $('a-login-err').hidden = false;
+      }
     }
   }
 
@@ -179,23 +190,22 @@ function render(s: AuthStatus) {
     const t = $<HTMLInputElement>('a-tok').value.trim();
     if (!t) return;
     $('a-login-err').hidden = true;
-    token = t;
-    localStorage.setItem(TOK_KEY, token);
-    await loadStatus(false);
+    $<HTMLInputElement>('a-tok').value = '';
+    await loadStatus(t, false);
   });
 
-  $('a-signout').addEventListener('click', () => {
-    localStorage.removeItem(TOK_KEY);
-    token = '';
+  $('a-signout').addEventListener('click', async () => {
+    try { await req('api/logout', {}); } catch { /* ignore */ }
     $('a-app').hidden = true;
     $('a-login').hidden = false;
     $<HTMLInputElement>('a-tok').value = '';
+    showMsg('', true);
   });
 
   $('a-auth').addEventListener('click', async () => {
     showMsg('', true);
     try {
-      const s = await req<AuthStatus>('api/register', { token });
+      const s = await req<AuthStatus>('api/register', {});
       render(s);
       showMsg(s.changed ? 'Authorized IP: ' + s.detected_ip : 'Your IP is already authorized', true);
     } catch (e: any) { showMsg(e.message || String(e), false); }
@@ -206,7 +216,7 @@ function render(s: AuthStatus) {
     if (!ip) return;
     showMsg('', true);
     try {
-      const s = await req<AuthStatus>('api/register', { token, ip });
+      const s = await req<AuthStatus>('api/register', { ip });
       $<HTMLInputElement>('a-manual-ip').value = '';
       render(s);
       showMsg('Added IP: ' + ip, true);
@@ -219,7 +229,7 @@ function render(s: AuthStatus) {
     if (rm) {
       const ip = rm.getAttribute('data-rm')!;
       try {
-        const s = await req<AuthStatus>('api/remove', { token, ip });
+        const s = await req<AuthStatus>('api/remove', { ip });
         render(s);
         showMsg('Removed IP: ' + ip, true);
       } catch (er: any) { showMsg(er.message || String(er), false); }
@@ -232,5 +242,5 @@ function render(s: AuthStatus) {
     }
   });
 
-  await loadStatus(true);
+  await loadStatus(urlTok, true);
 })();

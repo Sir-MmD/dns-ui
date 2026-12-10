@@ -212,17 +212,18 @@ func (w *webServer) routes() []route {
 		{Method: "PATCH", Path: "/clients/{id}", Group: "Clients", Title: "Turn a client on or off", Auth: admin, Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: clientJSON, h: w.toggleClient},
 		{Method: "DELETE", Path: "/clients/{id}", Group: "Clients", Title: "Delete a client", Auth: admin, Desc: "Its IPs can no longer use the resolver.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClient},
 		{Method: "POST", Path: "/clients/{id}/reset", Group: "Clients", Title: "Reset usage", Auth: admin, Desc: "Sets the client's used data to zero and starts a new period.", Params: []param{idParam}, Returns: clientJSON, h: w.resetClient},
-		{Method: "POST", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Generate self-auth token", Auth: admin, Desc: "Generates a per-client secret token and PWA portal link so the client can authorize their own dynamic IP. Shown once.", Params: []param{idParam}, Returns: `{"token": "dauth_…", "last4": "x9Qa", "url": "https://panel.example.com:2053/auth/?t=dauth_…"}`, h: w.newClientAuthToken},
+		{Method: "POST", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Generate self-auth token", Auth: admin, Desc: "Generates a per-client secret token and PWA portal link so the client can authorize their own dynamic IP. Shown once.", Params: []param{idParam}, Returns: `{"token": "dauth_…", "last4": "x9Qa", "url": "https://panel.example.com:2053/auth/#t=dauth_…"}`, h: w.newClientAuthToken},
 		{Method: "DELETE", Path: "/clients/{id}/auth-token", Group: "Clients", Title: "Revoke self-auth token", Auth: admin, Desc: "Revokes the client's self-registration token and turns self-auth off.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClientAuthToken},
 
 		// ---- client self-registration portal ----
 		{Method: "GET", Path: "/client-auth/info", Group: "Client Auth", Title: "Portal info", Auth: public, Desc: "Returns portal title, detected client IP, country and whitelist status.", Returns: `{"enabled": true, "title": "DNS-UI Access", "detected_ip": "198.51.100.7", "detected_cc": "IR", "allow_manual_ip": false, "whitelist": true}`, h: w.clientAuthInfo},
-		{Method: "POST", Path: "/client-auth/status", Group: "Client Auth", Title: "Client auth status", Auth: public, Desc: "Authenticates a client token and returns their current authorized IPs, usage and DNS settings.",
-			Params: []param{p("token", "body", "string", true, "client self-auth token")}, Body: `{"token": "dauth_…"}`, Returns: `{"name": "Office", "authorized": true, "ips": ["198.51.100.7"], "max_ips": 1}`, h: w.clientAuthStatus},
-		{Method: "POST", Path: "/client-auth/register", Group: "Client Auth", Title: "Authorize client IP", Auth: public, Desc: "Authorizes the caller's detected IP (or manual IP when enabled), rotating oldest entries up to auth_max_ips.",
-			Params: []param{p("token", "body", "string", true, "client self-auth token"), p("ip", "body", "string", false, "optional manual IP when allow_manual_ip is on")}, Body: `{"token": "dauth_…"}`, Returns: `{"name": "Office", "authorized": true, "changed": true, "ips": ["198.51.100.7"]}`, h: w.clientAuthRegister},
-		{Method: "POST", Path: "/client-auth/remove", Group: "Client Auth", Title: "Remove authorized IP", Auth: public, Desc: "Removes one of the client's authorized IPs.",
-			Params: []param{p("token", "body", "string", true, "client self-auth token"), p("ip", "body", "string", true, "IP to remove")}, Body: `{"token": "dauth_…", "ip": "198.51.100.7"}`, Returns: `{"name": "Office", "authorized": false, "changed": true, "ips": []}`, h: w.clientAuthRemove},
+		{Method: "POST", Path: "/client-auth/status", Group: "Client Auth", Title: "Client auth status", Auth: public, Desc: "Authenticates a client token (enrolling an HttpOnly session cookie) and returns current authorized IPs, usage and DNS settings.",
+			Params: []param{p("token", "body", "string", false, "client self-auth token (optional when enrolled session cookie is sent)")}, Body: `{"token": "dauth_…"}`, Returns: `{"name": "Office", "authorized": true, "ips": ["198.51.100.7"], "auth_ips": ["198.51.100.7"], "max_ips": 1}`, h: w.clientAuthStatus},
+		{Method: "POST", Path: "/client-auth/register", Group: "Client Auth", Title: "Authorize client IP", Auth: public, Desc: "Authorizes the caller's detected IP (or manual IP when enabled), rotating oldest self-registered entries up to auth_max_ips while preserving admin-assigned static IPs.",
+			Params: []param{p("token", "body", "string", false, "client self-auth token (optional with cookie)"), p("ip", "body", "string", false, "optional manual IP when allow_manual_ip is on")}, Body: `{"token": "dauth_…"}`, Returns: `{"name": "Office", "authorized": true, "changed": true, "ips": ["198.51.100.7"]}`, h: w.clientAuthRegister},
+		{Method: "POST", Path: "/client-auth/remove", Group: "Client Auth", Title: "Remove authorized IP", Auth: public, Desc: "Removes one of the client's self-registered IPs.",
+			Params: []param{p("token", "body", "string", false, "client self-auth token (optional with cookie)"), p("ip", "body", "string", true, "IP to remove")}, Body: `{"token": "dauth_…", "ip": "198.51.100.7"}`, Returns: `{"name": "Office", "authorized": false, "changed": true, "ips": []}`, h: w.clientAuthRemove},
+		{Method: "POST", Path: "/client-auth/logout", Group: "Client Auth", Title: "Sign out client portal", Auth: public, Desc: "Ends the enrolled client portal session cookie.", Returns: okJSON, h: w.clientAuthLogout},
 
 		// ---- logs ----
 		{Method: "GET", Path: "/logs/info", Group: "Logs", Title: "Log storage", Auth: admin, Desc: "Database size, free disk, growth per month, row counts and warnings of the last 24 hours.",
@@ -317,8 +318,8 @@ func (w *webServer) routes() []route {
 		{Method: "GET", Path: "/tokens", Group: "API tokens", Title: "List tokens", Auth: admin, Desc: "Only the last 4 characters of each token are kept.",
 			Returns: `[{"id": 1, "name": "billing", "last4": "x9Qa", "created": 1796500000, "last_used": 1796559600, "expires": 0}]`, h: w.listTokens},
 		{Method: "POST", Path: "/tokens", Group: "API tokens", Title: "New token", Auth: admin, Desc: "The secret is shown in this answer only.",
-			Params:  []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end")},
-			Body:    `{"name": "billing", "days": 365}`,
+			Params:  []param{p("name", "body", "string", true, ""), p("days", "body", "integer", false, "valid for this many days, 0 for no end"), p("scope", "body", "string", false, `"" for full REST + MCP access, or "mcp" for MCP only`)},
+			Body:    `{"name": "billing", "days": 365, "scope": ""}`,
 			Returns: `{"token": {"id": 2, "name": "billing", "last4": "x9Qa", "created": 1796559600, "last_used": 0, "expires": 1828095600}, "secret": "dns-ui_…"}`, h: w.newToken},
 		{Method: "DELETE", Path: "/tokens/{id}", Group: "API tokens", Title: "Revoke a token", Auth: admin, Params: []param{idParam}, Returns: okJSON, h: w.deleteToken},
 

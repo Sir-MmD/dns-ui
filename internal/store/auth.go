@@ -27,6 +27,7 @@ type Admin struct {
 type Token struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
+	Scope    string `json:"scope,omitempty"`
 	Last4    string `json:"last4"`
 	Created  int64  `json:"created"`
 	LastUsed int64  `json:"last_used"`
@@ -171,8 +172,20 @@ func (d *DB) DeleteSession(tok string) {
 
 const TokenPrefix = "dns-ui_"
 
+const (
+	TokenScopeFull = ""
+	TokenScopeMCP  = "mcp"
+)
+
+func NormalizeTokenScope(scope string) string {
+	if strings.TrimSpace(strings.ToLower(scope)) == TokenScopeMCP {
+		return TokenScopeMCP
+	}
+	return TokenScopeFull
+}
+
 func (d *DB) Tokens() ([]*Token, error) {
-	rows, err := d.R.Query(`SELECT id,name,last4,created,last_used,expires FROM api_tokens ORDER BY id`)
+	rows, err := d.R.Query(`SELECT id,name,scope,last4,created,last_used,expires FROM api_tokens ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +193,7 @@ func (d *DB) Tokens() ([]*Token, error) {
 	out := []*Token{}
 	for rows.Next() {
 		var t Token
-		if err := rows.Scan(&t.ID, &t.Name, &t.Last4, &t.Created, &t.LastUsed, &t.Expires); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Scope, &t.Last4, &t.Created, &t.LastUsed, &t.Expires); err != nil {
 			return nil, err
 		}
 		out = append(out, &t)
@@ -188,11 +201,17 @@ func (d *DB) Tokens() ([]*Token, error) {
 	return out, rows.Err()
 }
 
-// NewToken creates a token and returns it with its secret (shown once).
+// NewToken creates a full-access API token and returns it with its secret (shown once).
 func (d *DB) NewToken(name string, expires int64) (*Token, string, error) {
+	return d.NewTokenScoped(name, TokenScopeFull, expires)
+}
+
+// NewTokenScoped creates an API token restricted to scope ("" = full API + MCP, "mcp" = MCP only).
+func (d *DB) NewTokenScoped(name, scope string, expires int64) (*Token, string, error) {
+	scope = NormalizeTokenScope(scope)
 	secret := TokenPrefix + RandomAlnum(32)
-	t := &Token{Name: name, Last4: secret[len(secret)-4:], Created: now(), Expires: expires}
-	res, err := d.W.Exec(`INSERT INTO api_tokens(name,token_hash,last4,created,expires) VALUES(?,?,?,?,?)`, t.Name, Hash(secret), t.Last4, t.Created, t.Expires)
+	t := &Token{Name: name, Scope: scope, Last4: secret[len(secret)-4:], Created: now(), Expires: expires}
+	res, err := d.W.Exec(`INSERT INTO api_tokens(name,token_hash,last4,scope,created,expires) VALUES(?,?,?,?,?,?)`, t.Name, Hash(secret), t.Last4, t.Scope, t.Created, t.Expires)
 	if err != nil {
 		return nil, "", err
 	}
@@ -200,16 +219,26 @@ func (d *DB) NewToken(name string, expires int64) (*Token, string, error) {
 	return t, secret, nil
 }
 
-// CheckToken validates a bearer token and records its use.
+// CheckToken validates a full-access API bearer token and records its use.
 func (d *DB) CheckToken(secret string) bool {
+	return d.CheckTokenScope(secret, TokenScopeFull)
+}
+
+// CheckTokenScope validates a bearer token for the given required scope.
+// Full-access tokens (scope == "") satisfy all scopes; "mcp" tokens satisfy only TokenScopeMCP.
+func (d *DB) CheckTokenScope(secret, requiredScope string) bool {
 	if !strings.HasPrefix(secret, TokenPrefix) {
 		return false
 	}
 	var id, exp int64
-	if err := d.R.QueryRow(`SELECT id, expires FROM api_tokens WHERE token_hash=?`, Hash(secret)).Scan(&id, &exp); err != nil {
+	var scope string
+	if err := d.R.QueryRow(`SELECT id, expires, scope FROM api_tokens WHERE token_hash=?`, Hash(secret)).Scan(&id, &exp, &scope); err != nil {
 		return false
 	}
 	if exp != 0 && exp < now() {
+		return false
+	}
+	if scope != TokenScopeFull && scope != requiredScope {
 		return false
 	}
 	d.W.Exec(`UPDATE api_tokens SET last_used=? WHERE id=?`, now(), id)

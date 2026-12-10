@@ -222,19 +222,19 @@ start(async () => {
   $('mcp-copy').addEventListener('click', () => navigator.clipboard.writeText(mcpUrl).then(() => toast('Copied')));
   $('mcp-cfg-copy').addEventListener('click', () => navigator.clipboard.writeText($('mcp-cfg').textContent || '').then(() => toast('Snippet copied')));
   async function fillTokens() {
-    const ts = await get<{ id: number; name: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
-    $('toks').innerHTML = ts.length ? ts.map(t => '<tr><td>' + esc(t.name) + '</td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
+    const ts = await get<{ id: number; name: string; scope?: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
+    $('toks').innerHTML = ts.length ? ts.map(t => '<tr><td>' + esc(t.name) + '</td><td><span class="tag ' + (t.scope === 'mcp' ? 'tag--info' : '') + '">' + (t.scope === 'mcp' ? 'MCP only' : 'Full') + '</span></td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
       + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>').join('')
-      : '<tr><td colspan="6" class="empty">No tokens yet</td></tr>';
+      : '<tr><td colspan="7" class="empty">No tokens yet</td></tr>';
   }
   fillTokens().catch(fail);
   $('tok-new').addEventListener('click', () => {
-    inp('t-name').value = ''; sel('t-exp').value = '0'; $('t-out-row').hidden = true; $('t-create').hidden = false; $('t-cancel').textContent = 'Cancel';
+    inp('t-name').value = ''; sel('t-scope').value = ''; sel('t-exp').value = '0'; $('t-out-row').hidden = true; $('t-create').hidden = false; $('t-cancel').textContent = 'Cancel';
     openModal('m-token');
   });
   $('t-create').addEventListener('click', async () => {
     try {
-      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, days: +sel('t-exp').value });
+      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, scope: sel('t-scope').value, days: +sel('t-exp').value });
       $('t-out').textContent = r.secret; $('t-out-row').hidden = false; $('t-create').hidden = true; $('t-cancel').textContent = 'Done';
       fillTokens();
     } catch (e) { fail(e); }

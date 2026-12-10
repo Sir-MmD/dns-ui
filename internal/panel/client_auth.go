@@ -15,6 +15,11 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
 
+const (
+	clientAuthCookie     = "dns-ui-cauth"
+	clientAuthSessionTTL = 180 * 24 * 3600
+)
+
 func authPath(ca config.ClientAuth) string {
 	p := strings.TrimSpace(ca.Path)
 	if p == "" {
@@ -68,13 +73,14 @@ func (w *webServer) clientAuthURL(r *http.Request, token string) string {
 	}
 	base := fmt.Sprintf("%s://%s%s", scheme, net.JoinHostPort(host, strconv.Itoa(gen.Port)), authPath(ca))
 	if token != "" {
-		return base + "?t=" + token
+		// Use a URL fragment so the enrollment secret is never sent in HTTP requests or proxy logs.
+		return base + "#t=" + token
 	}
 	return base
 }
 
 func (w *webServer) clientAuthHandler() http.Handler {
-	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	h := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "" {
 			http.Redirect(rw, r, authPath(config.LoadClientAuth(w.p.DB)), http.StatusFound)
@@ -95,6 +101,8 @@ func (w *webServer) clientAuthHandler() http.Handler {
 			w.clientAuthRegister(rw, r)
 		case p == "/api/remove" && r.Method == http.MethodPost:
 			w.clientAuthRemove(rw, r)
+		case p == "/api/logout" && r.Method == http.MethodPost:
+			w.clientAuthLogout(rw, r)
 		case strings.HasPrefix(p, "/assets/"):
 			name := strings.TrimPrefix(p, "/")
 			if !allowedAuthAsset(name) {
@@ -106,6 +114,7 @@ func (w *webServer) clientAuthHandler() http.Handler {
 			http.NotFound(rw, r)
 		}
 	})
+	return http.NewCrossOriginProtection().Handler(h)
 }
 
 func allowedAuthAsset(name string) bool {
@@ -156,7 +165,7 @@ func (w *webServer) authSW(rw http.ResponseWriter) {
 	rw.Write([]byte(authServiceWorkerJS))
 }
 
-const authServiceWorkerJS = `const CACHE = 'dns-ui-auth-v1';
+const authServiceWorkerJS = `const CACHE = 'dns-ui-auth-v2';
 const SHELL = ['./', 'assets/base.css', 'assets/app.css', 'assets/js/auth.js', 'assets/logo.svg', 'assets/icon-192.png'];
 
 self.addEventListener('install', e => {
@@ -185,6 +194,22 @@ self.addEventListener('fetch', e => {
 });
 `
 
+func (w *webServer) setClientAuthCookie(rw http.ResponseWriter, ca config.ClientAuth, clientID int64) {
+	sess, err := w.p.DB.NewClientAuthSession(clientID, clientAuthSessionTTL)
+	if err != nil {
+		return
+	}
+	http.SetCookie(rw, &http.Cookie{
+		Name:     clientAuthCookie,
+		Value:    sess,
+		Path:     authPath(ca),
+		HttpOnly: true,
+		Secure:   w.tls,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   clientAuthSessionTTL,
+	})
+}
+
 func (w *webServer) resolveAuthClient(rw http.ResponseWriter, r *http.Request, token string) (*store.Client, netip.Addr, config.ClientAuth, bool) {
 	ca := config.LoadClientAuth(w.p.DB)
 	ip := authClientIP(r, ca)
@@ -192,24 +217,87 @@ func (w *webServer) resolveAuthClient(rw http.ResponseWriter, r *http.Request, t
 		writeErr(rw, 403, "client self-registration is disabled")
 		return nil, ip, ca, false
 	}
-	key := "cauth|" + tryKey(ip)
-	attempt, allowed := w.try(key)
-	if !allowed {
-		writeErr(rw, 429, "too many attempts, try again in 15 minutes")
+	token = strings.TrimSpace(token)
+	if token != "" {
+		key := "cauth|" + tryKey(ip)
+		attempt, allowed := w.try(key)
+		if !allowed {
+			writeErr(rw, 429, "too many attempts, try again in 15 minutes")
+			return nil, ip, ca, false
+		}
+		c, err := w.p.DB.ClientByAuthToken(token)
+		if err != nil {
+			w.tryFailed(key, attempt)
+			writeErr(rw, 401, "invalid or revoked access token")
+			return nil, ip, ca, false
+		}
+		w.tryOK(key)
+		w.setClientAuthCookie(rw, ca, c.ID)
+		return c, ip, ca, true
+	}
+
+	cookie, err := r.Cookie(clientAuthCookie)
+	if err != nil || cookie.Value == "" {
+		writeErr(rw, 401, "sign in with your access token")
 		return nil, ip, ca, false
 	}
-	c, err := w.p.DB.ClientByAuthToken(strings.TrimSpace(token))
+	c, err := w.p.DB.ClientByAuthSession(cookie.Value)
 	if err != nil {
-		w.tryFailed(key, attempt)
-		writeErr(rw, 401, "invalid or revoked access token")
+		http.SetCookie(rw, &http.Cookie{Name: clientAuthCookie, Value: "", Path: authPath(ca), MaxAge: -1, HttpOnly: true})
+		writeErr(rw, 401, "session expired or revoked")
 		return nil, ip, ca, false
 	}
-	w.tryOK(key)
 	return c, ip, ca, true
+}
+
+// splitClientIPs separates admin-managed static IPs/CIDRs from self-registered auth IPs.
+func splitClientIPs(c *store.Client) (staticIPs, authIPs []string) {
+	inIPs := map[string]bool{}
+	for _, s := range c.IPs {
+		inIPs[s] = true
+	}
+	authSet := map[string]bool{}
+	for _, s := range c.AuthIPs {
+		if inIPs[s] && !authSet[s] {
+			authSet[s] = true
+			authIPs = append(authIPs, s)
+		}
+	}
+	for _, s := range c.IPs {
+		if !authSet[s] {
+			staticIPs = append(staticIPs, s)
+		}
+	}
+	if staticIPs == nil {
+		staticIPs = []string{}
+	}
+	if authIPs == nil {
+		authIPs = []string{}
+	}
+	return staticIPs, authIPs
+}
+
+func mergeClientIPs(staticIPs, authIPs []string) []string {
+	out := make([]string, 0, len(staticIPs)+len(authIPs))
+	seen := map[string]bool{}
+	for _, s := range staticIPs {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range authIPs {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (w *webServer) buildAuthStatus(c *store.Client, ip netip.Addr, ca config.ClientAuth, changed bool) map[string]any {
 	cv := w.clientView(c)
+	_, authIPs := splitClientIPs(c)
 	authorized := false
 	if ip.IsValid() {
 		for _, s := range c.IPs {
@@ -275,6 +363,7 @@ func (w *webServer) buildAuthStatus(c *store.Client, ip netip.Addr, ca config.Cl
 		"blocked":         cv.Blocked,
 		"throttled":       cv.Throttled,
 		"ips":             c.IPs,
+		"auth_ips":        authIPs,
 		"ccs":             cv.CCs,
 		"max_ips":         c.AuthMaxIPs,
 		"authorized":      authorized,
@@ -325,6 +414,15 @@ func (w *webServer) clientAuthStatus(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, w.buildAuthStatus(c, ip, ca, false))
 }
 
+func (w *webServer) clientAuthLogout(rw http.ResponseWriter, r *http.Request) {
+	ca := config.LoadClientAuth(w.p.DB)
+	if cookie, err := r.Cookie(clientAuthCookie); err == nil {
+		w.p.DB.DeleteClientAuthSession(cookie.Value)
+	}
+	http.SetCookie(rw, &http.Cookie{Name: clientAuthCookie, Value: "", Path: authPath(ca), MaxAge: -1, HttpOnly: true})
+	writeJSON(rw, map[string]bool{"ok": true})
+}
+
 func (w *webServer) clientAuthRegister(rw http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token string `json:"token"`
@@ -361,17 +459,13 @@ func (w *webServer) clientAuthRegister(rw http.ResponseWriter, r *http.Request) 
 	}
 	targetStr := target.String()
 
-	already := false
+	staticIPs, authIPs := splitClientIPs(c)
 	for _, existing := range c.IPs {
 		if existing == targetStr {
-			already = true
-			break
+			_ = w.p.DB.UpdateClientAuthIPs(c.ID, c.IPs, authIPs)
+			writeJSON(rw, w.buildAuthStatus(c, detectedIP, ca, false))
+			return
 		}
-	}
-	if already {
-		_ = w.p.DB.UpdateClientAuthIPs(c.ID, c.IPs)
-		writeJSON(rw, w.buildAuthStatus(c, detectedIP, ca, false))
-		return
 	}
 
 	if ca.CooldownSec > 0 && c.AuthLastSeen > 0 && time.Now().Unix()-c.AuthLastSeen < int64(ca.CooldownSec) {
@@ -397,15 +491,18 @@ func (w *webServer) clientAuthRegister(rw http.ResponseWriter, r *http.Request) 
 	if maxIPs <= 0 {
 		maxIPs = 1
 	}
-	ips := append(append([]string{}, c.IPs...), targetStr)
-	if len(ips) > maxIPs {
-		ips = ips[len(ips)-maxIPs:]
+	// Rotate only self-registered authIPs; administrator-assigned static IPs stay untouched.
+	authIPs = append(authIPs, targetStr)
+	if len(authIPs) > maxIPs {
+		authIPs = authIPs[len(authIPs)-maxIPs:]
 	}
-	if err := w.p.DB.UpdateClientAuthIPs(c.ID, ips); err != nil {
+	combined := mergeClientIPs(staticIPs, authIPs)
+	if err := w.p.DB.UpdateClientAuthIPs(c.ID, combined, authIPs); err != nil {
 		writeErr(rw, 500, err.Error())
 		return
 	}
-	c.IPs = ips
+	c.IPs = combined
+	c.AuthIPs = authIPs
 	w.p.Rebuild()
 	w.audit(r, "change", "Client IP authorized", c.Name+": "+targetStr, "ok")
 	writeJSON(rw, w.buildAuthStatus(c, detectedIP, ca, true))
@@ -429,24 +526,33 @@ func (w *webServer) clientAuthRemove(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 400, "enter an IP to remove")
 		return
 	}
-	next := make([]string, 0, len(c.IPs))
+	staticIPs, authIPs := splitClientIPs(c)
+	nextAuth := make([]string, 0, len(authIPs))
 	removed := false
-	for _, s := range c.IPs {
+	for _, s := range authIPs {
 		if s == target {
 			removed = true
 			continue
 		}
-		next = append(next, s)
+		nextAuth = append(nextAuth, s)
 	}
 	if !removed {
+		for _, s := range staticIPs {
+			if s == target {
+				writeErr(rw, 403, "administrator-assigned IPs cannot be removed here")
+				return
+			}
+		}
 		writeErr(rw, 404, "IP not found on this client")
 		return
 	}
-	if err := w.p.DB.UpdateClientAuthIPs(c.ID, next); err != nil {
+	combined := mergeClientIPs(staticIPs, nextAuth)
+	if err := w.p.DB.UpdateClientAuthIPs(c.ID, combined, nextAuth); err != nil {
 		writeErr(rw, 500, err.Error())
 		return
 	}
-	c.IPs = next
+	c.IPs = combined
+	c.AuthIPs = nextAuth
 	w.p.Rebuild()
 	w.audit(r, "change", "Client IP removed", c.Name+": "+target, "ok")
 	writeJSON(rw, w.buildAuthStatus(c, detectedIP, ca, true))

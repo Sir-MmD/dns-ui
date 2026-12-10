@@ -133,10 +133,10 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		return
 	}
 
-	var tunMark uint32
+	var tun *TunnelTarget
 	if g := cfg.groups[gid]; g != nil && g.Tunnel != nil && g.Tunnel.NodeID != 0 {
 		ev.NodeID = g.Tunnel.NodeID
-		tunMark = g.Tunnel.Mark
+		tun = g.Tunnel
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -144,6 +144,9 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 	cancel()
 	var dest netip.Addr
 	for _, ip := range ips {
+		if tun != nil && !ip.Unmap().Is4() {
+			continue
+		}
 		if e.allowedDest(ip) {
 			dest = ip
 			break
@@ -154,18 +157,13 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		return
 	}
 	dialer := net.Dialer{Timeout: 8 * time.Second}
-	if tunMark != 0 {
-		dialer.Control = func(network, address string, rc syscall.RawConn) error {
-			var serr error
-			if err := rc.Control(func(fd uintptr) {
-				serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, int(tunMark))
-			}); err != nil {
-				return err
-			}
-			return serr
-		}
+	network := "tcp"
+	if tun != nil {
+		dialer.Control = tunnelSocketControl(tun.Iface, tun.Mark)
+		network = "tcp4"
+		dest = dest.Unmap()
 	}
-	up, err := dialer.Dial("tcp", netip.AddrPortFrom(dest, uint16(port)).String())
+	up, err := dialer.Dial(network, netip.AddrPortFrom(dest, uint16(port)).String())
 	if err != nil {
 		finish("failed")
 		return

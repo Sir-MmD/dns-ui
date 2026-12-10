@@ -116,6 +116,7 @@ type Client struct {
 	AuthLast4     string   `json:"auth_last4,omitempty"`
 	AuthMaxIPs    int      `json:"auth_max_ips"`
 	AuthLastSeen  int64    `json:"auth_last_seen,omitempty"`
+	AuthIPs       []string `json:"auth_ips,omitempty"`
 	Created       int64    `json:"created"`
 }
 
@@ -303,14 +304,14 @@ func (d *DB) DeleteGroup(id int64) error {
 
 // ---- clients ----
 
-const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,created`
+const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,auth_ips,created`
 
 func scanClient(sc interface{ Scan(...any) error }) (*Client, error) {
 	var c Client
 	var en, all, authEn int
-	var ips, grp string
+	var ips, grp, authIPs string
 	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart,
-		&authEn, &c.AuthTokenHash, &c.AuthLast4, &c.AuthMaxIPs, &c.AuthLastSeen, &c.Created); err != nil {
+		&authEn, &c.AuthTokenHash, &c.AuthLast4, &c.AuthMaxIPs, &c.AuthLastSeen, &authIPs, &c.Created); err != nil {
 		return nil, err
 	}
 	c.Enabled, c.AllGroups, c.AuthEnabled = en == 1, all == 1, authEn == 1
@@ -319,11 +320,15 @@ func scanClient(sc interface{ Scan(...any) error }) (*Client, error) {
 	}
 	unjs(ips, &c.IPs)
 	unjs(grp, &c.Groups)
+	unjs(authIPs, &c.AuthIPs)
 	if c.IPs == nil {
 		c.IPs = []string{}
 	}
 	if c.Groups == nil {
 		c.Groups = []int64{}
+	}
+	if c.AuthIPs == nil {
+		c.AuthIPs = []string{}
 	}
 	return &c, nil
 }
@@ -357,6 +362,23 @@ func (d *DB) SaveClient(c *Client) error {
 	if c.IPs == nil {
 		c.IPs = []string{}
 	}
+	if c.AuthIPs == nil {
+		c.AuthIPs = []string{}
+	}
+	ipSet := map[string]bool{}
+	for _, ip := range c.IPs {
+		ipSet[ip] = true
+	}
+	var keptAuth []string
+	for _, ip := range c.AuthIPs {
+		if ipSet[ip] {
+			keptAuth = append(keptAuth, ip)
+		}
+	}
+	if keptAuth == nil {
+		keptAuth = []string{}
+	}
+	c.AuthIPs = keptAuth
 	if c.AuthMaxIPs <= 0 {
 		c.AuthMaxIPs = 1
 	}
@@ -365,24 +387,25 @@ func (d *DB) SaveClient(c *Client) error {
 		if c.PeriodStart == 0 {
 			c.PeriodStart = c.Created
 		}
-		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,auth_ips,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart,
-			b2i(c.AuthEnabled), c.AuthTokenHash, c.AuthLast4, c.AuthMaxIPs, c.AuthLastSeen, c.Created)
+			b2i(c.AuthEnabled), c.AuthTokenHash, c.AuthLast4, c.AuthMaxIPs, c.AuthLastSeen, js(c.AuthIPs), c.Created)
 		if err != nil {
 			return err
 		}
 		c.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=?,auth_enabled=?,auth_max_ips=? WHERE id=?`,
-		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, b2i(c.AuthEnabled), c.AuthMaxIPs, c.ID)
+	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=?,auth_enabled=?,auth_max_ips=?,auth_ips=? WHERE id=?`,
+		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, b2i(c.AuthEnabled), c.AuthMaxIPs, js(c.AuthIPs), c.ID)
 	return err
 }
 
 // ClientAuthPrefix is the prefix of per-client self-registration tokens.
 const ClientAuthPrefix = "dauth_"
 
-// SetClientAuthToken generates a new self-registration token for a client, storing only its hash.
+// SetClientAuthToken generates a new self-registration token for a client, storing only its hash
+// and invalidating any previously enrolled browser sessions for that client.
 func (d *DB) SetClientAuthToken(id int64) (secret, last4 string, err error) {
 	secret = ClientAuthPrefix + RandomAlnum(32)
 	last4 = secret[len(secret)-4:]
@@ -393,10 +416,12 @@ func (d *DB) SetClientAuthToken(id int64) (secret, last4 string, err error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return "", "", ErrNotFound
 	}
+	d.DeleteClientAuthSessions(id)
 	return secret, last4, nil
 }
 
-// RevokeClientAuthToken disables self-registration and deletes a client's token hash.
+// RevokeClientAuthToken disables self-registration, deletes the client's token hash, and
+// invalidates all browser sessions enrolled with it.
 func (d *DB) RevokeClientAuthToken(id int64) error {
 	res, err := d.W.Exec(`UPDATE clients SET auth_enabled=0, auth_token_hash='', auth_last4='' WHERE id=?`, id)
 	if err != nil {
@@ -405,6 +430,7 @@ func (d *DB) RevokeClientAuthToken(id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	d.DeleteClientAuthSessions(id)
 	return nil
 }
 
@@ -420,12 +446,51 @@ func (d *DB) ClientByAuthToken(secret string) (*Client, error) {
 	return c, err
 }
 
-// UpdateClientAuthIPs saves a client's self-registered IP list and updates auth_last_seen.
-func (d *DB) UpdateClientAuthIPs(id int64, ips []string) error {
+// NewClientAuthSession stores a long-lived HttpOnly browser session for a client's PWA portal.
+func (d *DB) NewClientAuthSession(clientID, ttl int64) (string, error) {
+	tok := RandomString(32)
+	t := now()
+	_, err := d.W.Exec(`INSERT INTO client_auth_sessions(token_hash,client_id,created,expires) VALUES(?,?,?,?)`, Hash(tok), clientID, t, t+ttl)
+	d.W.Exec(`DELETE FROM client_auth_sessions WHERE expires<?`, t)
+	return tok, err
+}
+
+// ClientByAuthSession resolves an enrolled PWA session cookie to its client.
+func (d *DB) ClientByAuthSession(tok string) (*Client, error) {
+	if tok == "" {
+		return nil, ErrNotFound
+	}
+	var cid, exp int64
+	err := d.R.QueryRow(`SELECT client_id, expires FROM client_auth_sessions WHERE token_hash=?`, Hash(tok)).Scan(&cid, &exp)
+	if err != nil || exp < now() {
+		return nil, ErrNotFound
+	}
+	c, err := d.Client(cid)
+	if err != nil || !c.AuthEnabled {
+		return nil, ErrNotFound
+	}
+	return c, nil
+}
+
+func (d *DB) DeleteClientAuthSession(tok string) {
+	if tok != "" {
+		d.W.Exec(`DELETE FROM client_auth_sessions WHERE token_hash=?`, Hash(tok))
+	}
+}
+
+func (d *DB) DeleteClientAuthSessions(clientID int64) {
+	d.W.Exec(`DELETE FROM client_auth_sessions WHERE client_id=?`, clientID)
+}
+
+// UpdateClientAuthIPs saves a client's combined IPs and self-registered auth_ips, updating auth_last_seen.
+func (d *DB) UpdateClientAuthIPs(id int64, ips, authIPs []string) error {
 	if ips == nil {
 		ips = []string{}
 	}
-	_, err := d.W.Exec(`UPDATE clients SET ips=?, auth_last_seen=? WHERE id=?`, js(ips), now(), id)
+	if authIPs == nil {
+		authIPs = []string{}
+	}
+	_, err := d.W.Exec(`UPDATE clients SET ips=?, auth_ips=?, auth_last_seen=? WHERE id=?`, js(ips), js(authIPs), now(), id)
 	return err
 }
 

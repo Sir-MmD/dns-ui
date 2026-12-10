@@ -551,8 +551,9 @@ func (w *webServer) listTokens(rw http.ResponseWriter, r *http.Request) {
 
 func (w *webServer) newToken(rw http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name string `json:"name"`
-		Days int    `json:"days"`
+		Name  string `json:"name"`
+		Days  int    `json:"days"`
+		Scope string `json:"scope"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(rw, 400, err.Error())
@@ -567,7 +568,8 @@ func (w *webServer) newToken(rw http.ResponseWriter, r *http.Request) {
 	if in.Days > 0 {
 		exp = time.Now().AddDate(0, 0, in.Days).Unix()
 	}
-	t, secret, err := w.p.DB.NewToken(in.Name, exp)
+	scope := store.NormalizeTokenScope(in.Scope)
+	t, secret, err := w.p.DB.NewTokenScoped(in.Name, scope, exp)
 	if err != nil {
 		writeErr(rw, 500, err.Error())
 		return

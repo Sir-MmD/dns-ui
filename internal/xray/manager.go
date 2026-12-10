@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -463,7 +464,16 @@ func (m *Manager) stopProc(p *managedProc) {
 
 func ifaceExistsAndUp(name string) bool {
 	ifi, err := net.InterfaceByName(name)
-	return err == nil && (ifi.Flags&net.FlagUp) != 0
+	if err != nil || (ifi.Flags&net.FlagUp) == 0 {
+		return false
+	}
+	if raw, err := os.ReadFile("/sys/class/net/" + name + "/tun_flags"); err == nil {
+		flags, perr := strconv.ParseUint(strings.TrimSpace(string(raw)), 0, 32)
+		if perr != nil || flags&0x0001 == 0 { // IFF_TUN = 0x0001
+			return false
+		}
+	}
+	return true
 }
 
 func ensurePolicyRoute(rs routeSpec) error {
