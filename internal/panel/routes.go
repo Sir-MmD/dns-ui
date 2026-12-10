@@ -315,6 +315,11 @@ func (w *webServer) routes() []route {
 			Returns: `{"secret": "JBSWY3DPEHPK3PXP", "url": "otpauth://totp/DNS-UI:admin?secret=JBSWY3DPEHPK3PXP&issuer=DNS-UI"}`, h: w.totpSetup},
 		{Method: "POST", Path: "/panel/restart", Group: "Account", Title: "Restart the panel", Auth: admin, Desc: "Restarts DNS-UI on the panel server (systemd starts it again in a few seconds).", Returns: okJSON, h: w.panelRestart},
 		{Method: "GET", Path: "/docs", Group: "Account", Title: "This documentation", Auth: admin, Desc: "Every API call, as JSON. The API page of the panel is made from it.", Returns: `{"version": "v0.2.0", "base": "https://panel.example.com:2053/secret/api/v1", "enabled": true, "routes": [{"method": "GET", "path": "/groups", ...}]}`, h: w.docs},
+
+		// ---- MCP ----
+		{Method: "POST", Path: "/mcp", Group: "MCP", Title: "Model Context Protocol", Auth: public,
+			Desc: "MCP endpoint (Streamable HTTP, JSON-RPC 2.0) for AI clients. Needs the API on and a token: Authorization: Bearer. Tools cover the panel's own calls: status, nodes, groups, clients, logs and settings. GET is not used; every message is a POST.",
+			Body: `{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "editor", "version": "1.0"}}}`, Returns: `{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "dns-ui", "version": "v0.2.0"}}}`, h: w.mcpHTTP},
 	}
 }
 
