@@ -95,9 +95,19 @@ func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 			c.IPs = append(c.IPs, v)
 		}
 	}
-	if len(c.IPs) == 0 {
+	if len(c.IPs) == 0 && !in.AuthEnabled {
 		writeErr(rw, 400, "enter at least one IP")
 		return
+	}
+	c.AuthEnabled = in.AuthEnabled
+	if in.AuthMaxIPs > 0 {
+		if in.AuthMaxIPs > 20 {
+			c.AuthMaxIPs = 20
+		} else {
+			c.AuthMaxIPs = in.AuthMaxIPs
+		}
+	} else if c.AuthMaxIPs <= 0 {
+		c.AuthMaxIPs = 1
 	}
 	// the same IP may belong to one client only
 	others, _ := w.p.DB.Clients()
@@ -204,4 +214,37 @@ func (w *webServer) resetClient(rw http.ResponseWriter, r *http.Request) {
 	w.audit(r, "change", "Client changed", c.Name+": usage reset", "saved")
 	c, _ = w.p.DB.Client(c.ID)
 	writeJSON(rw, w.clientView(c))
+}
+
+func (w *webServer) newClientAuthToken(rw http.ResponseWriter, r *http.Request) {
+	c, err := w.p.DB.Client(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such client")
+		return
+	}
+	secret, last4, err := w.p.DB.SetClientAuthToken(c.ID)
+	if err != nil {
+		writeErr(rw, 500, err.Error())
+		return
+	}
+	w.audit(r, "change", "Client auth token created", c.Name, "saved")
+	writeJSON(rw, map[string]any{
+		"token": secret,
+		"last4": last4,
+		"url":   w.clientAuthURL(r, secret),
+	})
+}
+
+func (w *webServer) deleteClientAuthToken(rw http.ResponseWriter, r *http.Request) {
+	c, err := w.p.DB.Client(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such client")
+		return
+	}
+	if err := w.p.DB.RevokeClientAuthToken(c.ID); err != nil {
+		writeErr(rw, 500, err.Error())
+		return
+	}
+	w.audit(r, "change", "Client auth token revoked", c.Name, "saved")
+	writeJSON(rw, map[string]bool{"ok": true})
 }

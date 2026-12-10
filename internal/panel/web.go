@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
+	"github.com/Sir-MmD/dns-ui/internal/mcp"
 	"github.com/Sir-MmD/dns-ui/internal/store"
 	"github.com/Sir-MmD/dns-ui/internal/webui"
 )
@@ -36,9 +37,11 @@ type webServer struct {
 	base   string
 	tls    bool
 	fails  sync.Map // tryKey -> *failCount
-	swept  time.Time
-	totp   sync.Map // admin id -> last two-factor time step used, so a code works once
-	static fs.FS
+	swept   time.Time
+	totp    sync.Map // admin id -> last two-factor time step used, so a code works once
+	static  fs.FS
+	mcpOnce sync.Once
+	mcpSrv  *mcp.Server
 }
 
 type failCount struct {
@@ -79,6 +82,15 @@ func (w *webServer) start() error {
 	}}
 
 	main := http.NewServeMux()
+	ca := config.LoadClientAuth(w.p.DB)
+	if ca.Enabled {
+		ap := authPath(ca)
+		if ap != w.base {
+			if err := handle(main, ap, http.StripPrefix(strings.TrimSuffix(ap, "/"), w.clientAuthHandler())); err != nil {
+				w.p.Log.Error("client auth portal cannot be served", "comp", "panel", "err", err)
+			}
+		}
+	}
 	if err := handle(main, w.base, http.StripPrefix(strings.TrimSuffix(w.base, "/"), w.app())); err != nil {
 		return fmt.Errorf("panel path %q: %w", w.base, err)
 	}
@@ -243,6 +255,8 @@ func (w *webServer) app() http.Handler {
 			return
 		}
 		switch {
+		case p == "/mcp":
+			w.mcpHandler()(rw, r)
 		case strings.HasPrefix(p, "/api/"):
 			api.ServeHTTP(rw, r)
 		case strings.HasPrefix(p, "/assets/"):
@@ -285,6 +299,10 @@ func (w *webServer) asset(rw http.ResponseWriter, r *http.Request, name string) 
 		rw.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	case ".svg":
 		rw.Header().Set("Content-Type", "image/svg+xml")
+	case ".png":
+		rw.Header().Set("Content-Type", "image/png")
+	case ".webmanifest":
+		rw.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 	case ".woff2":
 		rw.Header().Set("Content-Type", "font/woff2")
 	}

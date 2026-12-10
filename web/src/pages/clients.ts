@@ -4,6 +4,7 @@ interface Group { id: number; name: string }
 interface Client {
   id: number; name: string; enabled: boolean; ips: string[]; ccs: string[]; all_groups: boolean; groups: number[];
   limit_gb: number; speed_mbps: number; reset: string; expires: string; used_bytes: number; blocked: boolean; throttled: boolean;
+  auth_enabled?: boolean; auth_last4?: string; auth_max_ips?: number;
 }
 
 start(async st => {
@@ -17,13 +18,13 @@ start(async st => {
     const exp = c.expires ? c.expires : 'never';
     const expired = c.expires && new Date(c.expires + 'T23:59:59') < new Date();
     return '<tr class="' + (c.enabled ? '' : 'off') + '"><td><label class="switch"><input type="checkbox" data-toggle="' + c.id + '" ' + (c.enabled ? 'checked' : '') + ' aria-label="Enable ' + esc(c.name) + '"><i></i></label></td>'
-      + '<td><b style="font-weight:600">' + esc(c.name) + '</b>' + (c.blocked && c.enabled ? ' <span class="badge" style="background:var(--error-weak);color:var(--error)">stopped</span>' : c.throttled ? ' <span class="badge" style="background:var(--warn-weak);color:var(--warn)">throttled</span>' : '') + '</td>'
-      + '<td><div class="ips">' + c.ips.map((ip, j) => '<span class="ip">' + flag(c.ccs[j]) + esc(ip) + '</span>').join('') + '</div></td>'
+      + '<td><b style="font-weight:600">' + esc(c.name) + '</b>' + (c.auth_enabled ? ' <span class="badge" title="Self-Auth PWA enabled">PWA</span>' : '') + (c.blocked && c.enabled ? ' <span class="badge" style="background:var(--error-weak);color:var(--error)">stopped</span>' : c.throttled ? ' <span class="badge" style="background:var(--warn-weak);color:var(--warn)">throttled</span>' : '') + '</td>'
+      + '<td><div class="ips">' + (c.ips.length ? c.ips.map((ip, j) => '<span class="ip">' + flag(c.ccs[j]) + esc(ip) + '</span>').join('') : '<span class="muted">awaiting auth</span>') + '</div></td>'
       + '<td><div class="grp">' + (c.all_groups ? '<span class="tag tag--dns">All</span>' : c.groups.map(g => '<span class="tag">' + esc(gname(g)) + '</span>').join('')) + '</div></td>'
       + '<td><div class="use"><span' + (over ? ' style="color:var(--warn)"' : '') + '>' + bytes(c.used_bytes) + ' / ' + (c.limit_gb ? c.limit_gb + ' GB' : '∞') + '</span>' + (c.limit_gb ? '<div class="meter' + (over ? ' meter--warn' : '') + '"><i style="width:' + pct + '%"></i></div>' : '') + '</div></td>'
       + '<td class="mono muted">' + (c.limit_gb ? (c.speed_mbps ? c.speed_mbps + ' Mbps' : 'stopped') : '') + '</td>'
       + '<td class="mono muted"' + (expired ? ' style="color:var(--error)"' : '') + '>' + esc(exp) + '</td>'
-      + '<td class="r"><button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button><button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+      + '<td class="r"><button class="icon-btn" data-cauth="' + i + '" aria-label="Auth link" title="Self-Auth PWA link">' + icon('i-key', 'icon-16') + '</button><button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button><button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
   }
   function draw() {
     const q = $<HTMLInputElement>('q').value.trim().toLowerCase();
@@ -53,6 +54,8 @@ start(async st => {
     $('c-title').textContent = c ? 'Edit client' : 'Add client';
     v('c-on').checked = c ? c.enabled : true; v('c-name').value = c ? c.name : '';
     $<HTMLTextAreaElement>('c-ips').value = c ? c.ips.join('\n') : '';
+    v('c-auth').checked = !!(c && c.auth_enabled);
+    v('c-maxip').value = String(c && c.auth_max_ips ? c.auth_max_ips : 1);
     grp = c ? c.groups.slice() : []; scope = c && !c.all_groups ? 'sel' : 'all';
     v('c-limit').value = String(c ? c.limit_gb : 50); v('c-speed').value = String(c ? c.speed_mbps : 2);
     $<HTMLSelectElement>('c-reset').value = c ? c.reset : 'month';
@@ -60,8 +63,44 @@ start(async st => {
     $('c-reset-use').hidden = !c;
     drawScope(); drawGrp();
   }
+  let authClient: Client | null = null;
+  function showAuthModal(c: Client) {
+    authClient = c;
+    $('ca-t').textContent = 'Self-Auth · ' + c.name;
+    $('ca-st').textContent = c.auth_enabled && c.auth_last4 ? 'Active token: dauth_••••' + c.auth_last4 : 'No token generated yet';
+    $('ca-url-row').hidden = true; $('ca-tok-row').hidden = true;
+    $('ca-revoke').hidden = !c.auth_enabled;
+    openModal('m-cauth');
+  }
+  async function generateAuthLink(c: Client) {
+    try {
+      const r = await post<{ token: string; last4: string; url: string }>('clients/' + c.id + '/auth-token');
+      $('ca-url').textContent = r.url; $('ca-url-row').hidden = false;
+      $('ca-tok').textContent = r.token; $('ca-tok-row').hidden = false;
+      $('ca-st').textContent = 'Active token: dauth_••••' + r.last4;
+      $('ca-revoke').hidden = false;
+      await load();
+      toast('Client auth link generated');
+    } catch (er) { fail(er); }
+  }
+  $('ca-gen').addEventListener('click', () => { if (authClient) generateAuthLink(authClient); });
+  $('ca-revoke').addEventListener('click', async () => {
+    if (!authClient) return;
+    try {
+      await del('clients/' + authClient.id + '/auth-token');
+      $('ca-url-row').hidden = true; $('ca-tok-row').hidden = true;
+      $('ca-revoke').hidden = true;
+      $('ca-st').textContent = 'Token revoked';
+      await load();
+      toast('Client auth token revoked');
+    } catch (er) { fail(er); }
+  });
+  $('ca-copy-url').addEventListener('click', () => navigator.clipboard.writeText($('ca-url').textContent || '').then(() => toast('Link copied')));
+  $('ca-copy-tok').addEventListener('click', () => navigator.clipboard.writeText($('ca-tok').textContent || '').then(() => toast('Token copied')));
+
   document.addEventListener('click', async e => {
     const t = e.target as HTMLElement;
+    const ca = t.closest('[data-cauth]'); if (ca) { showAuthModal(clients[+ca.getAttribute('data-cauth')!]); return; }
     const ed = t.closest('[data-edit]'); if (ed) { fill(clients[+ed.getAttribute('data-edit')!]); openModal('m-client'); return; }
     const dl = t.closest('[data-del]');
     if (dl) {
@@ -87,6 +126,7 @@ start(async st => {
     const body = {
       name: v('c-name').value, enabled: v('c-on').checked,
       ips: $<HTMLTextAreaElement>('c-ips').value.split(/[\s,]+/).filter(Boolean),
+      auth_enabled: v('c-auth').checked, auth_max_ips: +v('c-maxip').value || 1,
       all_groups: scope === 'all', groups: scope === 'all' ? [] : grp,
       limit_gb: +v('c-limit').value || 0, speed_mbps: +v('c-speed').value || 0,
       reset: $<HTMLSelectElement>('c-reset').value, expires: v('c-exp').value,

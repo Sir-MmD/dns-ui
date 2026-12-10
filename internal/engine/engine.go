@@ -21,15 +21,24 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
 
+// TunnelTarget routes a group's outbound traffic through a local Xray-Core TUN interface via fwmark.
+type TunnelTarget struct {
+	NodeID int64  `json:"node_id"`
+	Iface  string `json:"iface"`
+	Mark   uint32 `json:"mark"`
+	Table  int    `json:"table"`
+}
+
 // GroupConf is a DNS group forwarded through this engine.
 type GroupConf struct {
-	ID      int64        `json:"id"`
-	Name    string       `json:"name"`
-	Layer   string       `json:"layer"`
-	Domains []string     `json:"domains"`
-	Geosite []string     `json:"geosite"`
-	Pool    string       `json:"pool,omitempty"`
-	Ports   []store.Port `json:"ports,omitempty"`
+	ID      int64         `json:"id"`
+	Name    string        `json:"name"`
+	Layer   string        `json:"layer"`
+	Domains []string      `json:"domains"`
+	Geosite []string      `json:"geosite"`
+	Pool    string        `json:"pool,omitempty"`
+	Ports   []store.Port  `json:"ports,omitempty"`
+	Tunnel  *TunnelTarget `json:"tunnel,omitempty"`
 }
 
 // ClientConf is a whitelist client as the engine sees it.
@@ -74,8 +83,9 @@ type Stats struct {
 	L4Down  int64            `json:"l4_down"`
 	L4Conns int64            `json:"l4_conns"`
 	Open    int64            `json:"open"`
-	Usage   map[string]int64 `json:"usage"` // client IP -> bytes
+	Usage   map[string]int64 `json:"usage"`             // client IP -> bytes
 	L4Maps  int              `json:"l4_maps"`
+	NodeL7  map[int64][3]int64 `json:"node_l7,omitempty"` // node_id -> [up, down, conns] for tunnel nodes
 }
 
 // Engine runs the proxies for one Config.
@@ -94,6 +104,8 @@ type Engine struct {
 	selfIPs  map[netip.Addr]bool
 	usageMu  sync.Mutex
 	usage    map[string]int64
+	nodeMu   sync.Mutex
+	nodeL7   map[int64][3]int64
 	buckets  sync.Map // client ip -> *bucket
 	counters struct {
 		l7up, l7down, l7conns atomic.Int64
@@ -130,7 +142,7 @@ type Options struct {
 
 // New creates an engine with nothing running.
 func New(o Options) *Engine {
-	e := &Engine{log: o.Log, geo: o.Geo, events: o.Events, acme: o.ACME, usage: map[string]int64{}}
+	e := &Engine{log: o.Log, geo: o.Geo, events: o.Events, acme: o.ACME, usage: map[string]int64{}, nodeL7: map[int64][3]int64{}}
 	e.l7Ports = [2]int{443, 80}
 	if o.HTTPSPort > 0 {
 		e.l7Ports[0] = o.HTTPSPort
@@ -280,7 +292,26 @@ func (e *Engine) Stats() Stats {
 	for ip, b := range e.l4.usage() {
 		s.Usage[ip] += b
 	}
+	e.nodeMu.Lock()
+	if len(e.nodeL7) > 0 {
+		s.NodeL7 = e.nodeL7
+		e.nodeL7 = map[int64][3]int64{}
+	}
+	e.nodeMu.Unlock()
 	return s
+}
+
+func (e *Engine) addNodeL7(nodeID int64, up, down, conns int64) {
+	if nodeID == 0 {
+		return
+	}
+	e.nodeMu.Lock()
+	cur := e.nodeL7[nodeID]
+	cur[0] += up
+	cur[1] += down
+	cur[2] += conns
+	e.nodeL7[nodeID] = cur
+	e.nodeMu.Unlock()
 }
 
 // Close stops everything and removes the Layer 4 rules.

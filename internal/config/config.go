@@ -82,6 +82,23 @@ type API struct {
 	Enabled bool `json:"enabled"`
 }
 
+// MCP is Settings > API > MCP Server.
+type MCP struct {
+	Enabled  bool `json:"enabled"`
+	ReadOnly bool `json:"read_only"`
+}
+
+// ClientAuth is Settings > Client Auth (public self-registration portal / PWA).
+type ClientAuth struct {
+	Enabled       bool   `json:"enabled"`
+	Path          string `json:"path"`
+	Title         string `json:"title"`
+	DNSServerIP   string `json:"dns_server_ip"`
+	AllowManualIP bool   `json:"allow_manual_ip"`
+	TrustProxy    bool   `json:"trust_proxy"`
+	CooldownSec   int    `json:"cooldown_sec"`
+}
+
 // Update is Settings > Update.
 type Update struct {
 	NodesToo   bool     `json:"nodes_too"`
@@ -123,6 +140,12 @@ func DefaultTelegram() Telegram {
 
 func DefaultAPI() API { return API{Enabled: true} }
 
+func DefaultMCP() MCP { return MCP{Enabled: true, ReadOnly: false} }
+
+func DefaultClientAuth() ClientAuth {
+	return ClientAuth{Enabled: true, Path: "/auth", Title: "DNS-UI Access", CooldownSec: 5}
+}
+
 func DefaultUpdate() Update { return Update{NodesToo: true, CheckDaily: true} }
 
 // Keys of the sections in the settings table.
@@ -132,8 +155,10 @@ const (
 	KeyDNS      = "dns"
 	KeyGeo      = "geo"
 	KeyTelegram = "telegram"
-	KeyAPI      = "api"
-	KeyUpdate   = "update"
+	KeyAPI        = "api"
+	KeyMCP        = "mcp"
+	KeyClientAuth = "client_auth"
+	KeyUpdate     = "update"
 )
 
 // Load reads a section with its defaults filled in.
@@ -173,6 +198,27 @@ func LoadTelegram(db *store.DB) Telegram {
 func LoadAPI(db *store.DB) API {
 	v := DefaultAPI()
 	db.GetJSON(KeyAPI, &v)
+	return v
+}
+
+func LoadMCP(db *store.DB) MCP {
+	v := DefaultMCP()
+	db.GetJSON(KeyMCP, &v)
+	return v
+}
+
+func LoadClientAuth(db *store.DB) ClientAuth {
+	v := DefaultClientAuth()
+	db.GetJSON(KeyClientAuth, &v)
+	if v.Path == "" {
+		v.Path = "/auth"
+	}
+	if v.Title == "" {
+		v.Title = "DNS-UI Access"
+	}
+	if v.CooldownSec < 0 {
+		v.CooldownSec = 0
+	}
 	return v
 }
 

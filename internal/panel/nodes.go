@@ -101,10 +101,12 @@ type nodeManager struct {
 		open  int64
 		maps  int
 	}
+	xrayMu sync.Mutex
+	xray   map[int64]*sparkline
 }
 
 func newNodeManager(p *Panel) *nodeManager {
-	return &nodeManager{p: p, remote: map[int64]*remoteNode{}}
+	return &nodeManager{p: p, remote: map[int64]*remoteNode{}, xray: map[int64]*sparkline{}}
 }
 
 // sync creates or drops connections to match the node list.
@@ -113,7 +115,7 @@ func (m *nodeManager) sync(nodes []*store.Node) {
 	defer m.mu.Unlock()
 	seen := map[int64]bool{}
 	for _, n := range nodes {
-		if n.Local || !n.Joined || !n.Enabled {
+		if n.Local || n.IsXray() || !n.Joined || !n.Enabled {
 			continue
 		}
 		seen[n.ID] = true
@@ -200,6 +202,27 @@ func (m *nodeManager) collectLocal() {
 	m.local.maps = st.L4Maps
 	m.local.Unlock()
 	m.p.ingestStats(local.ID, st)
+
+	if nodes, err := m.p.DB.Nodes(); err == nil {
+		m.xrayMu.Lock()
+		for _, n := range nodes {
+			if !n.IsXray() {
+				continue
+			}
+			sp := m.xray[n.ID]
+			if sp == nil {
+				sp = &sparkline{}
+				m.xray[n.ID] = sp
+			}
+			vals := st.NodeL7[n.ID]
+			sp.add(vals[0] + vals[1])
+			if vals[0]+vals[1]+vals[2] > 0 {
+				m.p.Logs.AddTraffic(logs.Traffic{Minute: st.Minute, NodeID: n.ID, Layer: logs.L7, Up: vals[0], Down: vals[1], Conns: vals[2]})
+				m.p.m.node(n.ID, engine.Stats{Minute: st.Minute, L7Up: vals[0], L7Down: vals[1], L7Conns: vals[2]})
+			}
+		}
+		m.xrayMu.Unlock()
+	}
 }
 
 func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
@@ -331,6 +354,43 @@ func (m *nodeManager) live(n *store.Node) Live {
 		return Live{Status: "ok", LastSeen: time.Now().Unix(), Version: versionString(), Started: m.p.Started.Unix(), Addrs: addrs,
 			Open: m.local.open, L4Maps: m.local.maps, Spark: m.local.spark.get(), Synced: true, Docker: dockerImage()}
 	}
+	if n.IsXray() {
+		if !n.Enabled {
+			return Live{Status: "off", Spark: []int64{}}
+		}
+		addrs := []string{}
+		for _, a := range engine.LocalAddrs() {
+			addrs = append(addrs, a.String())
+		}
+		m.xrayMu.Lock()
+		var sp []int64
+		if s := m.xray[n.ID]; s != nil {
+			sp = s.get()
+		} else {
+			sp = []int64{}
+		}
+		m.xrayMu.Unlock()
+
+		var lv Live
+		lv.Status = "down"
+		lv.LastSeen = time.Now().Unix()
+		lv.Addrs = addrs
+		lv.Spark = sp
+		lv.Synced = true
+		lv.Docker = dockerImage()
+		if m.p.xray != nil {
+			st := m.p.xray.Status(n.ID)
+			lv.Version = st.Version
+			lv.Started = st.Started
+			lv.Error = st.Error
+			if st.Running && st.Error == "" {
+				lv.Status = "ok"
+			} else if st.Running {
+				lv.Status = "warn"
+			}
+		}
+		return lv
+	}
 	if !n.Enabled {
 		return Live{Status: "off", Spark: []int64{}}
 	}
@@ -367,6 +427,12 @@ func (m *nodeManager) live(n *store.Node) Live {
 }
 
 func (m *nodeManager) restart(ctx context.Context, id int64) error {
+	if n, err := m.p.DB.Node(id); err == nil && n.IsXray() {
+		if m.p.xray == nil {
+			return errors.New("xray manager not running")
+		}
+		return m.p.xray.Restart(ctx, n)
+	}
 	r := m.get(id)
 	if r == nil {
 		return errors.New("node is not connected")

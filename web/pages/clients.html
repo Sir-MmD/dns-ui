@@ -61,7 +61,8 @@
     <div class="dialog-body">
       <div class="frow"><label class="mid">Enabled</label><div><label class="switch"><input type="checkbox" id="c-on" checked><i></i></label></div></div>
       <div class="frow"><label for="c-name">Name</label><div><input class="input" id="c-name"></div></div>
-      <div class="frow"><label for="c-ips">IPs</label><div><textarea class="textarea mono" id="c-ips" rows="3" placeholder="5.112.44.10&#10;5.112.44.0/24"></textarea><div class="hint">IP or range, one per line.</div></div></div>
+      <div class="frow"><label for="c-ips">IPs</label><div><textarea class="textarea mono" id="c-ips" rows="3" placeholder="5.112.44.10&#10;5.112.44.0/24"></textarea><div class="hint" id="c-ips-h">IP or range, one per line. Optional when Self-Auth PWA is enabled.</div></div></div>
+      <div class="frow"><label class="mid">Self-Auth PWA</label><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="c-auth"><i></i></label><div class="input-group" style="max-width:165px"><input class="input mono" id="c-maxip" type="number" min="1" max="20" value="1"><span class="addon">max IPs</span></div></div></div>
       <div class="frow"><label class="mid">DNS groups</label><div>
         <div class="radios" id="c-scope"><button type="button" data-v="all" class="on">All</button><button type="button" data-v="sel">Selected</button></div>
         <div class="picker" id="picker" style="margin-top:8px" hidden>
@@ -75,6 +76,24 @@
       <div class="frow"><label for="c-exp">Expires</label><div><input class="input mono" id="c-exp" type="date"></div></div>
     </div>
     <div class="dialog-foot"><button class="btn btn--ghost" id="c-reset-use" hidden><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Reset usage</button><span style="flex:1"></span><button class="btn" data-close>Cancel</button><button class="btn btn--primary" id="c-save">Save</button></div>
+  </div>
+</div>
+
+<div class="modal" id="m-cauth" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ca-t" style="max-width:500px">
+    <div class="dialog-head"><h2 id="ca-t">Client Auth Link</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="hint" style="margin-bottom:10px">Share this personal link or token with the user. They can open it on any browser or install it as a PWA to update their IP with one tap. Shown once; generating a new link replaces any previous token.</div>
+      <div class="frow"><label>Status</label><div id="ca-st" class="mono" style="padding-top:6px;font-size:12.5px"></div></div>
+      <div class="frow" id="ca-url-row" hidden><label>Portal link</label><div><div class="code"><span id="ca-url" style="word-break:break-all"></span><button class="copy" id="ca-copy-url" aria-label="Copy link"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div></div></div>
+      <div class="frow" id="ca-tok-row" hidden><label>Token</label><div><div class="code"><span id="ca-tok"></span><button class="copy" id="ca-copy-tok" aria-label="Copy token"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div></div></div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn btn--danger" id="ca-revoke" hidden>Revoke token</button>
+      <span style="flex:1"></span>
+      <button class="btn" id="ca-gen"><svg class="icon icon-14"><use href="#i-key"></use></svg>Generate new link</button>
+      <button class="btn btn--primary" data-close>Done</button>
+    </div>
   </div>
 </div>
 

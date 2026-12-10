@@ -56,57 +56,87 @@ type NodeInfo struct {
 	Docker   bool     `json:"docker,omitempty"` // runs in the Docker image
 }
 
-// Node is a forwarding server. The panel server itself is the node with Local=true.
-type Node struct {
-	ID          int64    `json:"id"`
-	Name        string   `json:"name"`
-	Local       bool     `json:"local"`
-	Enabled     bool     `json:"enabled"`
-	Addr        string   `json:"addr"`
-	Addr6       string   `json:"addr6"`
-	APIPort     int      `json:"api_port"`
-	L7          bool     `json:"l7"`
-	L4          bool     `json:"l4"`
-	Pool        []string `json:"pool"`
-	CertSerial  string   `json:"-"`
-	CertExpires int64    `json:"cert_expires"`
-	JoinHash    string   `json:"-"`
-	JoinExpires int64    `json:"join_expires"`
-	Joined      bool     `json:"joined"`
-	Info        NodeInfo `json:"info"`
-	Created     int64    `json:"created"`
+// XrayConf configures an Xray-Core TUN tunnel node running locally on the panel server.
+type XrayConf struct {
+	Mode         string `json:"mode"`                    // "managed" or "external"
+	Binary       string `json:"binary,omitempty"`        // path to xray binary (empty = auto-detect)
+	Iface        string `json:"iface"`                   // Linux TUN interface name (e.g. "xray0")
+	Address      string `json:"address,omitempty"`       // IPv4 CIDR for TUN iface (e.g. "172.19.1.1/30")
+	MTU          int    `json:"mtu,omitempty"`           // default 1500
+	Table        int    `json:"table,omitempty"`         // Linux routing table ID (default 200+id)
+	Mark         uint32 `json:"mark,omitempty"`          // fwmark (default 0x0d5f0000|(id&0xffff))
+	OutboundURI  string `json:"outbound_uri,omitempty"`  // vless://, vmess://, trojan://, ss://, socks://
+	OutboundJSON string `json:"outbound_json,omitempty"` // raw Xray outbound JSON object (overrides URI)
+	Sniffing     bool   `json:"sniffing"`                // enable TLS/HTTP/QUIC sniffing on TUN inbound
 }
+
+// Node is a forwarding server. The panel server itself is the node with Local=true.
+// Nodes with Type=="xray" tunnel matched traffic into a local Xray-Core TUN interface instead of a remote node.
+type Node struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Local       bool      `json:"local"`
+	Type        string    `json:"type,omitempty"` // "" / "remote" (default) or "xray"
+	Enabled     bool      `json:"enabled"`
+	Addr        string    `json:"addr"`
+	Addr6       string    `json:"addr6"`
+	APIPort     int       `json:"api_port"`
+	L7          bool      `json:"l7"`
+	L4          bool      `json:"l4"`
+	Pool        []string  `json:"pool"`
+	Xray        *XrayConf `json:"xray,omitempty"`
+	CertSerial  string    `json:"-"`
+	CertExpires int64     `json:"cert_expires"`
+	JoinHash    string    `json:"-"`
+	JoinExpires int64     `json:"join_expires"`
+	Joined      bool      `json:"joined"`
+	Info        NodeInfo  `json:"info"`
+	Created     int64     `json:"created"`
+}
+
+// IsXray reports whether this node forwards via a local Xray-Core TUN tunnel.
+func (n *Node) IsXray() bool { return n != nil && n.Type == "xray" }
 
 // Client is a whitelisted user (used only when the whitelist is on).
 type Client struct {
-	ID          int64    `json:"id"`
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	IPs         []string `json:"ips"`
-	AllGroups   bool     `json:"all_groups"`
-	Groups      []int64  `json:"groups"`
-	LimitGB     float64  `json:"limit_gb"`
-	SpeedMbps   float64  `json:"speed_mbps"`
-	Reset       string   `json:"reset"` // never, month, week, day
-	Expires     string   `json:"expires"`
-	UsedBytes   int64    `json:"used_bytes"`
-	PeriodStart int64    `json:"period_start"`
-	Created     int64    `json:"created"`
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	Enabled       bool     `json:"enabled"`
+	IPs           []string `json:"ips"`
+	AllGroups     bool     `json:"all_groups"`
+	Groups        []int64  `json:"groups"`
+	LimitGB       float64  `json:"limit_gb"`
+	SpeedMbps     float64  `json:"speed_mbps"`
+	Reset         string   `json:"reset"` // never, month, week, day
+	Expires       string   `json:"expires"`
+	UsedBytes     int64    `json:"used_bytes"`
+	PeriodStart   int64    `json:"period_start"`
+	AuthEnabled   bool     `json:"auth_enabled"`
+	AuthTokenHash string   `json:"-"`
+	AuthLast4     string   `json:"auth_last4,omitempty"`
+	AuthMaxIPs    int      `json:"auth_max_ips"`
+	AuthLastSeen  int64    `json:"auth_last_seen,omitempty"`
+	Created       int64    `json:"created"`
 }
 
 // ---- nodes ----
 
-const nodeCols = `id,name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created`
+const nodeCols = `id,name,local,kind,enabled,addr,addr6,api_port,l7,l4,pool,xray,cert_serial,cert_expires,join_hash,join_expires,joined,info,created`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var local, en, l7, l4, joined int
-	var pool, info string
-	if err := sc.Scan(&n.ID, &n.Name, &local, &en, &n.Addr, &n.Addr6, &n.APIPort, &l7, &l4, &pool, &n.CertSerial, &n.CertExpires, &n.JoinHash, &n.JoinExpires, &joined, &info, &n.Created); err != nil {
+	var pool, xrayRaw, info string
+	if err := sc.Scan(&n.ID, &n.Name, &local, &n.Type, &en, &n.Addr, &n.Addr6, &n.APIPort, &l7, &l4, &pool, &xrayRaw, &n.CertSerial, &n.CertExpires, &n.JoinHash, &n.JoinExpires, &joined, &info, &n.Created); err != nil {
 		return nil, err
 	}
 	n.Local, n.Enabled, n.L7, n.L4, n.Joined = local == 1, en == 1, l7 == 1, l4 == 1, joined == 1
 	unjs(pool, &n.Pool)
+	if xrayRaw != "" {
+		var xc XrayConf
+		unjs(xrayRaw, &xc)
+		n.Xray = &xc
+	}
 	unjs(info, &n.Info)
 	if n.Pool == nil {
 		n.Pool = []string{}
@@ -151,10 +181,14 @@ func (d *DB) SaveNode(n *Node) error {
 	if n.Pool == nil {
 		n.Pool = []string{}
 	}
+	xrayRaw := ""
+	if n.Xray != nil {
+		xrayRaw = js(n.Xray)
+	}
 	if n.ID == 0 {
 		n.Created = now()
-		res, err := d.W.Exec(`INSERT INTO nodes(name,local,enabled,addr,addr6,api_port,l7,l4,pool,cert_serial,cert_expires,join_hash,join_expires,joined,info,created)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, n.Name, b2i(n.Local), b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool),
+		res, err := d.W.Exec(`INSERT INTO nodes(name,local,kind,enabled,addr,addr6,api_port,l7,l4,pool,xray,cert_serial,cert_expires,join_hash,join_expires,joined,info,created)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, n.Name, b2i(n.Local), n.Type, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), xrayRaw,
 			n.CertSerial, n.CertExpires, n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.Created)
 		if err != nil {
 			return uniq(err, "a node with this name exists")
@@ -162,8 +196,8 @@ func (d *DB) SaveNode(n *Node) error {
 		n.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE nodes SET name=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,join_hash=?,join_expires=?,joined=?,info=? WHERE id=?`,
-		n.Name, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.ID)
+	_, err := d.W.Exec(`UPDATE nodes SET name=?,kind=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,xray=?,join_hash=?,join_expires=?,joined=?,info=? WHERE id=?`,
+		n.Name, n.Type, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), xrayRaw, n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.ID)
 	return uniq(err, "a node with this name exists")
 }
 
@@ -269,16 +303,20 @@ func (d *DB) DeleteGroup(id int64) error {
 
 // ---- clients ----
 
-const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created`
+const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,created`
 
 func scanClient(sc interface{ Scan(...any) error }) (*Client, error) {
 	var c Client
-	var en, all int
+	var en, all, authEn int
 	var ips, grp string
-	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart, &c.Created); err != nil {
+	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart,
+		&authEn, &c.AuthTokenHash, &c.AuthLast4, &c.AuthMaxIPs, &c.AuthLastSeen, &c.Created); err != nil {
 		return nil, err
 	}
-	c.Enabled, c.AllGroups = en == 1, all == 1
+	c.Enabled, c.AllGroups, c.AuthEnabled = en == 1, all == 1, authEn == 1
+	if c.AuthMaxIPs <= 0 {
+		c.AuthMaxIPs = 1
+	}
 	unjs(ips, &c.IPs)
 	unjs(grp, &c.Groups)
 	if c.IPs == nil {
@@ -316,21 +354,78 @@ func (d *DB) Client(id int64) (*Client, error) {
 }
 
 func (d *DB) SaveClient(c *Client) error {
+	if c.IPs == nil {
+		c.IPs = []string{}
+	}
+	if c.AuthMaxIPs <= 0 {
+		c.AuthMaxIPs = 1
+	}
 	if c.ID == 0 {
 		c.Created = now()
 		if c.PeriodStart == 0 {
 			c.PeriodStart = c.Created
 		}
-		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart, c.Created)
+		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,auth_enabled,auth_token_hash,auth_last4,auth_max_ips,auth_last_seen,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart,
+			b2i(c.AuthEnabled), c.AuthTokenHash, c.AuthLast4, c.AuthMaxIPs, c.AuthLastSeen, c.Created)
 		if err != nil {
 			return err
 		}
 		c.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=? WHERE id=?`,
-		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.ID)
+	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=?,auth_enabled=?,auth_max_ips=? WHERE id=?`,
+		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, b2i(c.AuthEnabled), c.AuthMaxIPs, c.ID)
+	return err
+}
+
+// ClientAuthPrefix is the prefix of per-client self-registration tokens.
+const ClientAuthPrefix = "dauth_"
+
+// SetClientAuthToken generates a new self-registration token for a client, storing only its hash.
+func (d *DB) SetClientAuthToken(id int64) (secret, last4 string, err error) {
+	secret = ClientAuthPrefix + RandomAlnum(32)
+	last4 = secret[len(secret)-4:]
+	res, err := d.W.Exec(`UPDATE clients SET auth_enabled=1, auth_token_hash=?, auth_last4=? WHERE id=?`, Hash(secret), last4, id)
+	if err != nil {
+		return "", "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", "", ErrNotFound
+	}
+	return secret, last4, nil
+}
+
+// RevokeClientAuthToken disables self-registration and deletes a client's token hash.
+func (d *DB) RevokeClientAuthToken(id int64) error {
+	res, err := d.W.Exec(`UPDATE clients SET auth_enabled=0, auth_token_hash='', auth_last4='' WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClientByAuthToken looks up a client with self-auth enabled by its secret token.
+func (d *DB) ClientByAuthToken(secret string) (*Client, error) {
+	if !strings.HasPrefix(secret, ClientAuthPrefix) {
+		return nil, ErrNotFound
+	}
+	c, err := scanClient(d.R.QueryRow(`SELECT `+clientCols+` FROM clients WHERE auth_token_hash=? AND auth_enabled=1`, Hash(secret)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return c, err
+}
+
+// UpdateClientAuthIPs saves a client's self-registered IP list and updates auth_last_seen.
+func (d *DB) UpdateClientAuthIPs(id int64, ips []string) error {
+	if ips == nil {
+		ips = []string{}
+	}
+	_, err := d.W.Exec(`UPDATE clients SET ips=?, auth_last_seen=? WHERE id=?`, js(ips), now(), id)
 	return err
 }
 

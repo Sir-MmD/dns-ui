@@ -53,6 +53,7 @@
           <button class="vtab" data-tab="backup"><svg class="icon icon-16"><use href="#i-archive"></use></svg>Backup</button>
           <button class="vtab" data-tab="telegram"><svg class="icon icon-16"><use href="#i-send"></use></svg>Telegram</button>
           <button class="vtab" data-tab="api"><svg class="icon icon-16"><use href="#i-key"></use></svg>API</button>
+          <button class="vtab" data-tab="client_auth"><svg class="icon icon-16"><use href="#i-shield"></use></svg>Client Auth</button>
           <button class="vtab" data-tab="account"><svg class="icon icon-16"><use href="#i-user"></use></svg>Account</button>
           <button class="vtab" data-tab="update"><svg class="icon icon-16"><use href="#i-download"></use></svg>Update<span class="badge" id="up-badge" style="background:var(--info-weak);color:var(--info);margin-left:auto" hidden>new</span></button>
         </nav>
@@ -183,6 +184,28 @@
                 <thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
                 <tbody id="toks"></tbody>
               </table>
+            </div>
+            <div class="set-card">
+              <div class="set-title">MCP Server (Model Context Protocol)</div>
+              <div class="set-row"><div><b>Enabled</b><small>Exposes an MCP Streamable HTTP endpoint authenticated with the same API bearer tokens above.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="mcp-on" aria-label="MCP enabled"><i></i></label></div></div>
+              <div class="set-row"><div><b>Read-only mode</b><small>Allows AI assistants to inspect status, domains, nodes, clients and logs while blocking edits.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="mcp-ro" aria-label="MCP read-only"><i></i></label></div></div>
+              <div class="set-row"><div><b>Endpoint URL</b><small>For Claude Desktop, Cursor, Windsurf and other MCP clients.</small></div><div class="ctl" style="width:420px"><div class="ro"><input class="input mono" readonly id="mcp-url"><button class="icon-btn" id="mcp-copy" aria-label="Copy"><svg class="icon icon-16"><use href="#i-copy"></use></svg></button></div></div></div>
+              <div class="set-row" style="align-items:flex-start"><div><b>Client snippet</b><small>Streamable HTTP or <span class="mono">dns-ui mcp</span> stdio bridge.</small></div><div class="ctl" style="width:420px;flex-direction:column;align-items:stretch"><div class="code"><span id="mcp-cfg" style="white-space:pre"></span><button class="copy" id="mcp-cfg-copy" aria-label="Copy"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div></div></div>
+            </div>
+          </section>
+
+          <!-- CLIENT AUTH PWA -->
+          <section class="spane" data-pane="client_auth">
+            <div class="set-card">
+              <div class="set-title">Self-Registration Portal &amp; PWA</div>
+              <div class="set-row"><div><b>Enabled</b><small>Serves a public page and installable PWA where whitelisted clients authenticate with their personal token and update their dynamic IP.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="ca-on" aria-label="Client Auth enabled"><i></i></label></div></div>
+              <div class="set-row"><div><b>Public URL path</b><small>Served outside the secret admin path (for example /auth).</small></div><div class="ctl"><input class="input mono" id="ca-path" placeholder="/auth"></div></div>
+              <div class="set-row"><div><b>Portal title</b><small>Shown on the page and as the installed PWA app name.</small></div><div class="ctl"><input class="input" id="ca-title" placeholder="DNS-UI Access"></div></div>
+              <div class="set-row"><div><b>DNS server IP override</b><small>Optional IP shown to clients in DNS setup instructions. Empty uses this server's public IP.</small></div><div class="ctl"><input class="input mono" id="ca-dnsip" placeholder="auto"></div></div>
+              <div class="set-row"><div><b>Allow manual IP entry</b><small>Let clients type an IP address manually in addition to one-tap detected IP registration.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="ca-manual" aria-label="Allow manual IP"><i></i></label></div></div>
+              <div class="set-row"><div><b>Trust proxy headers</b><small>Read CF-Connecting-IP / X-Forwarded-For when behind a reverse proxy.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="ca-proxy" aria-label="Trust proxy headers"><i></i></label></div></div>
+              <div class="set-row"><div><b>Update cooldown</b><small>Minimum seconds between IP changes per client.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="ca-cool" type="number" min="0" max="3600"><span class="addon">sec</span></div></div></div>
+              <div class="set-foot"><button class="btn btn--primary" data-save="client_auth">Save</button></div>
             </div>
           </section>
 

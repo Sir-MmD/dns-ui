@@ -56,7 +56,7 @@ func TestPanelCallsExist(t *testing.T) {
 		t.Skip("web sources not found")
 	}
 	// get('path'), or a path built like 'nodes/' + n.id + '/restart'
-	call := regexp.MustCompile(`\b(get|post|put|del|patch)(?:<[^>]*>)?\('([a-z/]+)'(\s*\+\s*[\w.!()']+(?:\s*\+\s*'([a-z/]+)')?)?`)
+	call := regexp.MustCompile(`\b(get|post|put|del|patch)(?:<[^>]*>)?\('([a-z/_-]+)'(\s*\+\s*[\w.!()']+(?:\s*\+\s*'([a-z/_-]+)')?)?`)
 	method := map[string]string{"get": "GET", "post": "POST", "put": "PUT", "del": "DELETE", "patch": "PATCH"}
 	n := 0
 	for _, f := range src {

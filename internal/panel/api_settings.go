@@ -58,9 +58,11 @@ func (w *webServer) getSettings(rw http.ResponseWriter, r *http.Request) {
 		"cert":      w.p.certInfo(),
 		"dns":       config.LoadDNS(w.p.DB),
 		"geo":       config.LoadGeo(w.p.DB),
-		"telegram":  tg,
-		"api":       config.LoadAPI(w.p.DB),
-		"update":    config.LoadUpdate(w.p.DB),
+		"telegram":    tg,
+		"api":         config.LoadAPI(w.p.DB),
+		"mcp":         config.LoadMCP(w.p.DB),
+		"client_auth": config.LoadClientAuth(w.p.DB),
+		"update":      config.LoadUpdate(w.p.DB),
 		"account":   acct,
 		"base_url":  w.baseURL(r),
 		"server_ip": w.serverIP(),
@@ -285,6 +287,56 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.p.DB.PutJSON(config.KeyAPI, v)
 		w.audit(r, "change", "Settings changed", fmt.Sprintf("API enabled: %v", v.Enabled), "saved")
+	case config.KeyMCP:
+		v := config.LoadMCP(w.p.DB)
+		if err := json.Unmarshal(body, &v); err != nil {
+			fail(err.Error())
+			return
+		}
+		w.p.DB.PutJSON(config.KeyMCP, v)
+		w.audit(r, "change", "Settings changed", fmt.Sprintf("MCP enabled: %v, read-only: %v", v.Enabled, v.ReadOnly), "saved")
+	case config.KeyClientAuth:
+		old := config.LoadClientAuth(w.p.DB)
+		v := old
+		if err := json.Unmarshal(body, &v); err != nil {
+			fail(err.Error())
+			return
+		}
+		v.Path = strings.TrimSpace(v.Path)
+		if !config.ValidPath(v.Path) || v.Path == "/" {
+			fail("the client auth path must start with / (for example /auth) and have only letters, digits and . _ ~ - /")
+			return
+		}
+		ap := authPath(v)
+		gen := config.LoadGeneral(w.p.DB)
+		if ap == gen.Path {
+			fail("client auth path cannot be the same as the panel path")
+			return
+		}
+		for _, l := range config.LoadDNS(w.p.DB).Listeners {
+			if l.Proto == "doh" && l.Enabled && (l.Port == 0 || l.Port == gen.Port) && dohPath(&l) == strings.TrimSuffix(ap, "/") {
+				fail("DNS over HTTPS uses this path")
+				return
+			}
+		}
+		v.Title = strings.TrimSpace(v.Title)
+		if v.Title == "" {
+			v.Title = "DNS-UI Access"
+		}
+		v.DNSServerIP = strings.TrimSpace(v.DNSServerIP)
+		if v.DNSServerIP != "" && net.ParseIP(v.DNSServerIP) == nil {
+			fail("DNS server IP override must be a valid IP address")
+			return
+		}
+		if v.CooldownSec < 0 || v.CooldownSec > 3600 {
+			fail("cooldown must be between 0 and 3600 seconds")
+			return
+		}
+		w.p.DB.PutJSON(config.KeyClientAuth, v)
+		w.audit(r, "change", "Settings changed", "Client Auth"+changed(old, v), "saved")
+		if v.Enabled != old.Enabled || authPath(v) != authPath(old) {
+			w.restart()
+		}
 	case config.KeyUpdate:
 		old := config.LoadUpdate(w.p.DB)
 		var v struct {

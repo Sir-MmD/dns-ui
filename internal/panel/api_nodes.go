@@ -12,6 +12,7 @@ import (
 
 	"github.com/Sir-MmD/dns-ui/internal/node"
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
 type poolUse struct {
@@ -150,14 +151,71 @@ func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
 			writeErr(rw, 400, "enter a name")
 			return
 		}
-		a, err := netip.ParseAddr(strings.TrimSpace(in.Addr))
-		if err != nil || !a.Is4() {
-			writeErr(rw, 400, "enter the node's public IPv4 address")
-			return
+		if id == 0 {
+			if strings.EqualFold(strings.TrimSpace(in.Type), "xray") {
+				n.Type = "xray"
+			} else {
+				n.Type = ""
+			}
 		}
-		n.Addr = a.String()
-		if in.APIPort > 0 && in.APIPort < 65536 {
-			n.APIPort = in.APIPort
+		if n.IsXray() {
+			n.Joined = true
+			n.APIPort = 0
+			addrStr := strings.TrimSpace(in.Addr)
+			if addrStr == "" {
+				if loc, err := w.p.DB.LocalNode(); err == nil && loc.Addr != "" {
+					addrStr = loc.Addr
+				} else {
+					addrStr, _ = PublicAddrs()
+				}
+			}
+			a, err := netip.ParseAddr(addrStr)
+			if err != nil || !a.Is4() {
+				writeErr(rw, 400, "enter a public IPv4 address for clients to reach this server")
+				return
+			}
+			n.Addr = a.String()
+			if in.Xray == nil {
+				writeErr(rw, 400, "xray configuration is required")
+				return
+			}
+			xc := *in.Xray
+			hadDefaultIface := strings.TrimSpace(xc.Iface) == ""
+			hadDefaultAddr := strings.TrimSpace(xc.Address) == ""
+			hadDefaultTable := xc.Table == 0
+			hadDefaultMark := xc.Mark == 0
+			if err := xray.Normalize(&xc, n.ID); err != nil {
+				writeErr(rw, 400, err.Error())
+				return
+			}
+			// Check interface & table collisions with other Xray nodes
+			allNodes, _ := w.p.DB.Nodes()
+			for _, o := range allNodes {
+				if o.ID == n.ID || !o.IsXray() || o.Xray == nil {
+					continue
+				}
+				if !hadDefaultIface && o.Xray.Iface == xc.Iface {
+					writeErr(rw, 400, "TUN interface "+xc.Iface+" is already used by "+o.Name)
+					return
+				}
+				if !hadDefaultTable && o.Xray.Table == xc.Table {
+					writeErr(rw, 400, fmt.Sprintf("routing table %d is already used by %s", xc.Table, o.Name))
+					return
+				}
+			}
+			n.Xray = &xc
+			_ = hadDefaultAddr
+			_ = hadDefaultMark
+		} else {
+			a, err := netip.ParseAddr(strings.TrimSpace(in.Addr))
+			if err != nil || !a.Is4() {
+				writeErr(rw, 400, "enter the node's public IPv4 address")
+				return
+			}
+			n.Addr = a.String()
+			if in.APIPort > 0 && in.APIPort < 65536 {
+				n.APIPort = in.APIPort
+			}
 		}
 	}
 	if in.Addr6 != "" {
@@ -210,8 +268,16 @@ func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 400, err.Error())
 		return
 	}
+	if isNew && n.IsXray() && n.Xray != nil {
+		// Re-normalize with the assigned node ID so auto-generated iface/address/table/mark are unique per node.
+		xc := *in.Xray
+		if err := xray.Normalize(&xc, n.ID); err == nil {
+			n.Xray = &xc
+			_ = w.p.DB.SaveNode(n)
+		}
+	}
 	out := w.nodeView(n, groups, w.traffic24h())
-	if isNew {
+	if isNew && !n.IsXray() {
 		cmd, dcmd, err := w.joinToken(r, n)
 		if err != nil {
 			writeErr(rw, 500, err.Error())
@@ -220,6 +286,8 @@ func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
 		out.Install, out.InstallDocker = cmd, dcmd
 		out.JoinExpires = n.JoinExpires
 		w.audit(r, "node", "Node added", n.Name+" ("+layers(n)+")", "saved")
+	} else if isNew {
+		w.audit(r, "node", "Xray TUN node added", n.Name+" ("+layers(n)+")", "saved")
 	} else {
 		w.audit(r, "node", "Node changed", n.Name+" ("+layers(n)+")", "saved")
 	}
@@ -304,8 +372,8 @@ func (w *webServer) updateNodeNow(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 404, "no such node")
 		return
 	}
-	if n.Local {
-		writeErr(rw, 400, "this server runs the panel's version already")
+	if n.Local || n.IsXray() {
+		writeErr(rw, 400, "this node runs locally on the panel server")
 		return
 	}
 	rn := w.p.nodes.get(n.ID)
@@ -334,7 +402,7 @@ func (w *webServer) updateNodeNow(rw http.ResponseWriter, r *http.Request) {
 
 func (w *webServer) nodeToken(rw http.ResponseWriter, r *http.Request) {
 	n, err := w.p.DB.Node(pathID(r))
-	if err != nil || n.Local {
+	if err != nil || n.Local || n.IsXray() {
 		writeErr(rw, 404, "no such node")
 		return
 	}
@@ -344,6 +412,32 @@ func (w *webServer) nodeToken(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(rw, map[string]any{"install": cmd, "install_docker": dcmd, "expires": n.JoinExpires})
+}
+
+func (w *webServer) xrayStatus(rw http.ResponseWriter, r *http.Request) {
+	bin, ver, err := xray.FindBinary("")
+	if err != nil {
+		writeJSON(rw, map[string]any{"installed": false, "error": err.Error()})
+		return
+	}
+	writeJSON(rw, map[string]any{"installed": true, "binary": bin, "version": ver})
+}
+
+func (w *webServer) xrayValidate(rw http.ResponseWriter, r *http.Request) {
+	var in struct {
+		OutboundURI  string `json:"outbound_uri"`
+		OutboundJSON string `json:"outbound_json"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	ob, summary, err := xray.ValidateOutbound(in.OutboundURI, in.OutboundJSON)
+	if err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	writeJSON(rw, map[string]any{"ok": true, "summary": summary, "outbound": ob})
 }
 
 // nodeJoin is called by a new node with its install token (no session).

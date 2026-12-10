@@ -1,10 +1,14 @@
 import { $, bytes, closeModals, confirmBox, del, duration, esc, fail, flag, get, icon, openModal, patch, post, put, spark, start, status, toast } from '../common';
 
+interface XrayConf {
+  mode: string; binary?: string; iface: string; address?: string; mtu?: number; table?: number; mark?: number;
+  outbound_uri?: string; outbound_json?: string; sniffing: boolean;
+}
 interface Port { proto: string; from: number; to?: number }
 interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean; updating?: boolean; update_error?: string; docker?: boolean }
 interface Node {
-  id: number; name: string; local: boolean; enabled: boolean; addr: string; addr6: string; api_port: number; l7: boolean; l4: boolean; pool: string[];
-  cert_expires: number; join_expires: number; joined: boolean; cc: string; live: Live; traffic_24h: number;
+  id: number; name: string; local: boolean; type?: string; enabled: boolean; addr: string; addr6: string; api_port: number; l7: boolean; l4: boolean; pool: string[];
+  xray?: XrayConf; cert_expires: number; join_expires: number; joined: boolean; cc: string; live: Live; traffic_24h: number;
   pool_use: Record<string, { group: string; ports: Port[] }[]>; detected: string[]; install?: string; install_docker?: string;
 }
 
@@ -29,20 +33,21 @@ start(async () => {
     const up = l.started ? duration(Date.now() / 1000 - l.started) : '-';
     const cls = !n.enabled ? '' : (!n.joined || l.status === 'warn') ? ' warn' : l.status === 'down' ? ' warn' : '';
     const certDays = n.cert_expires ? Math.floor((n.cert_expires - Date.now() / 1000) / 86400) : 0;
-    let foot = n.local ? 'Runs on the panel server' : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
+    const isXray = n.type === 'xray';
+    let foot = n.local ? 'Runs on the panel server' : isXray ? ('Xray TUN · ' + esc(n.xray?.iface || 'auto') + (l.error ? ' · ' + esc(l.error) : '')) : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
     if (l.updating) foot = '<span style="color:var(--info)">Updating to ' + esc(status ? status.version : '') + '…</span>';
     else if (l.update_error) foot += ' · <span style="color:var(--warn)" title="' + esc(l.update_error) + '">update failed</span>';
-    else if (vwarn && l.docker && !n.local) foot += ' · <span style="color:var(--warn)" title="docker compose pull &amp;&amp; docker compose up -d">pull the new image</span>';
+    else if (vwarn && l.docker && !n.local && !isXray) foot += ' · <span style="color:var(--warn)" title="docker compose pull &amp;&amp; docker compose up -d">pull the new image</span>';
     // another version than the panel's: it can be moved to the panel's now (it also happens on
     // its own). A node in Docker is updated by pulling its image instead.
-    const canUpdate = !n.local && ok && !!vwarn && !l.updating && !l.docker;
+    const canUpdate = !n.local && !isXray && ok && !!vwarn && !l.updating && !l.docker;
     return '<div class="node' + cls + '">'
-      + '<div class="n-head">' + flag(n.cc) + '<b>' + esc(n.name) + '</b>' + (n.local ? '<span class="badge">panel</span>' : '') + stateHtml(n) + '</div>'
-      + '<div class="n-addr">' + esc(n.addr) + (n.l7 ? '<span class="tag tag--l7">L7</span>' : '') + (n.l4 ? '<span class="tag tag--l4">L4</span>' : '') + (l.docker ? '<span class="tag">Docker</span>' : '') + '</div>'
-      + '<div class="n-stats"><div><small>Latency</small><span>' + (n.local ? '0 ms' : ok ? l.latency_ms.toFixed(l.latency_ms < 10 ? 1 : 0) + ' ms' : 'n/a') + '</span></div>'
+      + '<div class="n-head">' + flag(n.cc) + '<b>' + esc(n.name) + '</b>' + (n.local ? '<span class="badge">panel</span>' : isXray ? '<span class="badge">xray</span>' : '') + stateHtml(n) + '</div>'
+      + '<div class="n-addr">' + esc(n.addr) + (isXray && n.xray ? '<span class="tag">' + esc(n.xray.iface) + '</span>' : '') + (n.l7 ? '<span class="tag tag--l7">L7</span>' : '') + (n.l4 ? '<span class="tag tag--l4">L4</span>' : '') + (l.docker && !isXray ? '<span class="tag">Docker</span>' : '') + '</div>'
+      + '<div class="n-stats"><div><small>Latency</small><span>' + (n.local ? '0 ms' : isXray ? (ok ? 'local tun' : 'down') : ok ? l.latency_ms.toFixed(l.latency_ms < 10 ? 1 : 0) + ' ms' : 'n/a') + '</span></div>'
       + '<div><small>Traffic 24h</small><span>' + bytes(n.traffic_24h) + '</span></div>'
       + '<div><small>Uptime</small><span>' + (ok ? up : 'n/a') + '</span></div>'
-      + '<div><small>Version</small><span' + (vwarn ? ' style="color:var(--warn)" title="The panel runs ' + esc(status!.version) + '"' : '') + '>' + esc(ver) + '</span></div></div>'
+      + '<div><small>Version</small><span' + (vwarn && !isXray ? ' style="color:var(--warn)" title="The panel runs ' + esc(status!.version) + '"' : '') + '>' + esc(ver) + '</span></div></div>'
       + '<svg data-sp="' + i + '"></svg>'
       + '<div class="n-pool">Pool IPs: ' + (n.pool.length ? '<span>' + n.pool.map(esc).join(', ') + '</span>' : 'none') + (l.l4_maps ? ' · ' + l.l4_maps + ' client mappings' : '') + '</div>'
       + '<div class="n-foot"><span class="grow">' + foot + '</span>'
@@ -66,9 +71,29 @@ start(async () => {
   setInterval(() => { if (document.querySelector('.modal:not([hidden])')) return; load().catch(() => { /* retry next time */ }); }, 5000);
 
   // ---- editor ----
-  let self: Node | null = null, pool: string[] = [];
+  let self: Node | null = null, pool: string[] = [], ntype = '';
   const inp = (id: string) => $<HTMLInputElement>(id);
+  const sel = (id: string) => $<HTMLSelectElement>(id);
   function poolVis() { $('n-pool-row').hidden = !inp('n-l4').checked; }
+  function xrayVis() {
+    const isXray = ntype === 'xray';
+    $('n-type').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.getAttribute('data-v') === ntype));
+    $('n-xray-row').hidden = !isXray;
+    $('n-addr-h').hidden = !isXray;
+    $('n-port-row').hidden = isXray || !!(self && (self.local || self.joined));
+    $('nx-managed').hidden = sel('nx-mode').value !== 'managed';
+    if (!self) $('n-save').textContent = isXray ? 'Save Xray TUN node' : 'Save and show install command';
+  }
+  async function checkXrayBin() {
+    const out = $('n-xray-bin');
+    out.textContent = 'Checking Xray-Core binary…';
+    try {
+      const r = await get<{ installed: boolean; binary?: string; version?: string; error?: string }>('xray/status');
+      out.innerHTML = r.installed
+        ? '<span style="color:var(--ok)">Found ' + esc(r.version || 'xray') + ' at <span class="mono">' + esc(r.binary) + '</span></span>'
+        : '<span style="color:var(--warn)">' + esc(r.error || 'xray binary not found') + '</span>';
+    } catch { out.textContent = ''; }
+  }
   function drawPool() {
     $('n-pool').innerHTML = pool.filter(p => !self || self.detected.indexOf(p) < 0).map(p => '<span class="dtag" style="background:color-mix(in srgb,var(--s3) 14%,transparent);color:var(--s3)">' + esc(p) + '<button type="button" data-rmp="' + esc(p) + '" aria-label="Remove">' + icon('i-x', 'icon-14') + '</button></span>').join('');
   }
@@ -106,20 +131,54 @@ start(async () => {
   }
   function fill(n: Node | null) {
     self = n;
+    ntype = n && n.type === 'xray' ? 'xray' : '';
     $('n-title').textContent = n ? 'Edit ' + n.name : 'Add node';
+    $('n-type-row').hidden = !!n;
     inp('n-on').checked = n ? n.enabled : true;
     inp('n-name').value = n ? n.name : ''; inp('n-addr').value = n ? n.addr : '';
     inp('n-port').value = String(n && n.api_port ? n.api_port : 2097);
     inp('n-l7').checked = n ? n.l7 : true; inp('n-l4').checked = n ? n.l4 : false;
+    const xc = n && n.xray ? n.xray : { mode: 'managed', iface: '', address: '', mtu: 1500, table: 0, outbound_uri: '', outbound_json: '', sniffing: true, binary: '' };
+    sel('nx-mode').value = xc.mode || 'managed';
+    inp('nx-iface').value = xc.iface || '';
+    inp('nx-addr').value = xc.address || '';
+    inp('nx-mtu').value = xc.mtu ? String(xc.mtu) : '1500';
+    inp('nx-table').value = xc.table ? String(xc.table) : '';
+    inp('nx-uri').value = xc.outbound_uri || '';
+    $<HTMLTextAreaElement>('nx-json').value = xc.outbound_json || '';
+    inp('nx-sniff').checked = xc.sniffing !== false;
+    inp('nx-bin').value = xc.binary || '';
+    $('nx-check-out').textContent = '';
     pool = n ? n.pool.slice() : [];
     inp('n-name').disabled = !!(n && n.local); inp('n-addr').disabled = !!(n && n.local);
-    $('n-port-row').hidden = !!(n && (n.local || n.joined));
     inp('n-on').closest('.frow')!.toggleAttribute('hidden', !!(n && n.local));
-    $('n-token').hidden = !(n && !n.local);
+    $('n-token').hidden = !(n && !n.local && n.type !== 'xray');
     $('n-save').textContent = n ? 'Save' : 'Save and show install command';
     showCmd('');
-    drawPool(); drawDetected(); poolVis();
+    drawPool(); drawDetected(); poolVis(); xrayVis();
+    if (ntype === 'xray') checkXrayBin();
   }
+  $('n-type').addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest('button'); if (!b || self) return;
+    ntype = b.getAttribute('data-v') || '';
+    if (ntype === 'xray') {
+      const local = nodes.find(x => x.local);
+      if (!inp('n-addr').value && local) inp('n-addr').value = local.addr;
+      checkXrayBin();
+    }
+    xrayVis();
+  });
+  sel('nx-mode').addEventListener('change', xrayVis);
+  $('nx-check').addEventListener('click', async () => {
+    const out = $('nx-check-out');
+    out.textContent = 'Validating…';
+    try {
+      const r = await post<{ ok: boolean; summary: string }>('xray/validate', { outbound_uri: inp('nx-uri').value, outbound_json: $<HTMLTextAreaElement>('nx-json').value });
+      out.innerHTML = '<span style="color:var(--ok)">Valid: ' + esc(r.summary) + '</span>';
+    } catch (er) {
+      out.innerHTML = '<span style="color:var(--error)">' + esc((er as Error).message || String(er)) + '</span>';
+    }
+  });
   inp('n-l4').addEventListener('change', poolVis);
   $('n-copy').addEventListener('click', () => {
     navigator.clipboard.writeText($('n-cmd-t').textContent || '').then(() => toast('Install command copied'), () => toast('Select the command and copy it', 'err'));
@@ -129,14 +188,31 @@ start(async () => {
   });
   $('n-save').addEventListener('click', async () => {
     const pending = inp('n-pool-q').value.trim(); if (pending) { commitPool(pending); inp('n-pool-q').value = ''; }
-    const body = { name: inp('n-name').value, addr: inp('n-addr').value, enabled: inp('n-on').checked, l7: inp('n-l7').checked, l4: inp('n-l4').checked, pool, api_port: +inp('n-port').value || 2097 };
+    const body: any = { type: ntype, name: inp('n-name').value, addr: inp('n-addr').value, enabled: inp('n-on').checked, l7: inp('n-l7').checked, l4: inp('n-l4').checked, pool, api_port: +inp('n-port').value || 2097 };
+    if (ntype === 'xray') {
+      body.xray = {
+        mode: sel('nx-mode').value,
+        binary: inp('nx-bin').value,
+        iface: inp('nx-iface').value,
+        address: inp('nx-addr').value,
+        mtu: +inp('nx-mtu').value || 1500,
+        table: +inp('nx-table').value || 0,
+        outbound_uri: inp('nx-uri').value,
+        outbound_json: $<HTMLTextAreaElement>('nx-json').value,
+        sniffing: inp('nx-sniff').checked,
+      };
+    }
     try {
       if (self) {
         await put('nodes/' + self.id, body);
-        closeModals(); toast(body.name || self.name + ' saved'); await load();
+        closeModals(); toast((body.name || self.name) + ' saved'); await load();
       } else {
         const n = await post<Node>('nodes', body);
         await load();
+        if (n.type === 'xray') {
+          closeModals(); toast(n.name + ' added');
+          return;
+        }
         self = nodes.find(x => x.id === n.id) || n;
         $('n-title').textContent = 'Install ' + n.name;
         showCmd(n.install || '', undefined, n.install_docker);
@@ -176,7 +252,7 @@ start(async () => {
     const dl = t.closest('[data-del]');
     if (dl) {
       const n = nodes[+dl.getAttribute('data-del')!];
-      const how = n.live.docker ? 'Remove its container on the server: <span class="kbd">docker rm -f dns-ui</span>.' : 'Uninstall it on the server with <span class="kbd">dns-ui</span>, option 9.';
+      const how = n.type === 'xray' ? 'Its local Xray TUN tunnel and routing table will be stopped.' : n.live.docker ? 'Remove its container on the server: <span class="kbd">docker rm -f dns-ui</span>.' : 'Uninstall it on the server with <span class="kbd">dns-ui</span>, option 9.';
       if (await confirmBox('Delete ' + n.name + '?', 'The panel stops using it. ' + how)) {
         try { await del('nodes/' + n.id); toast(n.name + ' deleted'); await load(); } catch (er) { fail(er); }
       }

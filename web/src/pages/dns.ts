@@ -5,7 +5,7 @@ interface Group {
   id: number; name: string; enabled: boolean; position: number; domains: string[]; geosite: string[]; layer: string;
   node_id: number; pool_ip: string; pool_auto: boolean; ports: Port[]; queries_24h: number;
 }
-interface Node { id: number; name: string; local: boolean; enabled: boolean; l7: boolean; l4: boolean; pool: string[]; cc: string; joined: boolean }
+interface Node { id: number; name: string; local: boolean; type?: string; enabled: boolean; l7: boolean; l4: boolean; pool: string[]; cc: string; joined: boolean }
 interface Clash { row: number; mine: Port; theirs: Port; group: string; pool: string }
 interface Check { ok: boolean; error?: string; pool?: string; pools: { ip: string; groups: number; clashes: Clash[] | null }[]; alt: Record<string, string>; invalid?: number[] }
 
@@ -20,7 +20,7 @@ start(async () => {
 
   function fwdHtml(g: Group): string {
     const n = nodeOf(g.node_id);
-    let h = '<span class="fwd">' + (n && !n.local && n.cc ? flag(n.cc) : icon('i-server', 'icon-14" style="color:var(--text-3)')) + esc(n ? (n.local ? 'This server' : n.name) : '?') + '</span>';
+    let h = '<span class="fwd">' + (n && !n.local && n.cc ? flag(n.cc) : icon('i-server', 'icon-14" style="color:var(--text-3)')) + esc(n ? (n.local ? 'This server' : n.type === 'xray' ? n.name + ' (Xray)' : n.name) : '?') + '</span>';
     if (g.layer === 'L4') h += '<div class="fwd-sub" title="' + esc(g.ports.map(portText).join(', ')) + '"><b>' + esc(g.pool_ip) + '</b> · ' + g.ports.slice(0, 2).map(portText).join(', ') + (g.ports.length > 2 ? ' +' + (g.ports.length - 2) : '') + '</div>';
     return h;
   }
@@ -91,7 +91,7 @@ start(async () => {
     sel('f-fwd').innerHTML = nodes.map(n => {
       const serves = layer === 'L7' ? n.l7 : n.l4;
       const why = !n.enabled ? ' (off)' : !serves ? ' (no ' + layer + ')' : layer === 'L4' ? (n.pool.length ? ' · ' + n.pool.length + ' pool IP' + (n.pool.length > 1 ? 's' : '') : ' (no pool IPs)') : '';
-      return '<option value="' + n.id + '"' + (usable(n) ? '' : ' disabled') + '>' + esc(n.local ? 'Direct (this server)' : n.name) + why + '</option>';
+      return '<option value="' + n.id + '"' + (usable(n) ? '' : ' disabled') + '>' + esc(n.local ? 'Direct (this server)' : n.type === 'xray' ? n.name + ' (Xray TUN)' : n.name) + why + '</option>';
     }).join('');
     const c = nodeOf(cur);
     if (c && usable(c)) sel('f-fwd').value = String(cur);
