@@ -2,9 +2,32 @@ package engine
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
+	"os/exec"
 	"strings"
 	"testing"
 )
+
+func TestTunStopWaitsForTheProcess(t *testing.T) {
+	tun := newTun(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	done := make(chan struct{})
+	tun.cmd, tun.done, tun.key = cmd, done, "test"
+	go tun.watch(cmd, done, &tailWriter{max: 64})
+	tun.close()
+	select {
+	case <-done:
+	default:
+		t.Fatal("stop returned while the process was still running")
+	}
+	if st := tun.status(); st.Running {
+		t.Fatal("a process is reported after stop")
+	}
+}
 
 func TestTunJSONDefaults(t *testing.T) {
 	b, err := tunJSON(&TunConf{})

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -121,9 +122,7 @@ func (t *xrayTun) apply(c *TunConf) error {
 	// of leaving an apparently running tunnel behind.
 	select {
 	case <-done:
-		t.mu.Lock()
-		msg := t.lastErr
-		t.mu.Unlock()
+		msg := strings.TrimSpace(tail.String())
 		if msg == "" {
 			msg = "xray-core stopped at once"
 		}
@@ -136,6 +135,8 @@ func (t *xrayTun) apply(c *TunConf) error {
 // watch reaps the process and records why it stopped.
 func (t *xrayTun) watch(cmd *exec.Cmd, done chan struct{}, tail *tailWriter) {
 	err := cmd.Wait()
+	// before the lock: stopLocked waits here while it holds the lock
+	close(done)
 	msg := strings.TrimSpace(tail.String())
 	if msg == "" && err != nil {
 		msg = err.Error()
@@ -150,18 +151,35 @@ func (t *xrayTun) watch(cmd *exec.Cmd, done chan struct{}, tail *tailWriter) {
 		t.log.Error("xray-core stopped", "comp", "tun", "err", msg)
 	}
 	t.mu.Unlock()
-	close(done)
 }
 
-// stopLocked kills the process. watch reaps it, so this never waits while holding the lock.
+// stopLocked stops the process and waits until it has exited, so a new one can take the same
+// interface. SIGTERM lets xray-core remove the routes it added; a process that ignores it is
+// killed.
 func (t *xrayTun) stopLocked() {
 	if t.cmd == nil {
 		return
 	}
-	if t.cmd.Process != nil {
-		t.cmd.Process.Kill()
-	}
+	cmd, done := t.cmd, t.done
 	t.cmd, t.done, t.key, t.since = nil, nil, "", time.Time{}
+	if cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	if done == nil {
+		_ = cmd.Process.Kill()
+		return
+	}
+	select {
+	case <-done:
+		return
+	case <-time.After(2 * time.Second):
+	}
+	_ = cmd.Process.Kill()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func checkTun(c *TunConf) error {
