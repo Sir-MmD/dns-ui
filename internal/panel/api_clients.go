@@ -144,6 +144,12 @@ func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if c.ConnectKey == "" {
+		c.ConnectKey = store.RandomAlnum(24)
+	}
+	if a, err := netip.ParseAddr(c.ConnectIP); err != nil || !ipInList(c.IPs, a) {
+		c.ConnectIP = "" // the address the registration page added was removed by hand
+	}
 	if err := w.p.DB.SaveClient(c); err != nil {
 		writeErr(rw, 500, err.Error())
 		return

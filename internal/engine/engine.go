@@ -47,6 +47,25 @@ type Throttle struct {
 	Bps  int64  `json:"bps"`
 }
 
+// TunConf configures an xray-core TUN interface on this server.
+type TunConf struct {
+	Binary    string   `json:"binary,omitempty"`
+	Interface string   `json:"interface,omitempty"`
+	MTU       int      `json:"mtu,omitempty"`
+	Gateway   []string `json:"gateway,omitempty"`
+	DNS       []string `json:"dns,omitempty"`
+	AutoRoute bool     `json:"auto_route,omitempty"`
+	Outbounds string   `json:"outbounds,omitempty"` // JSON array of xray outbounds
+	Routing   string   `json:"routing,omitempty"`   // JSON object of xray routing rules
+}
+
+// TunStatus is the state of the xray-core process.
+type TunStatus struct {
+	Running bool   `json:"running"`
+	Since   int64  `json:"since"`
+	Error   string `json:"error,omitempty"`
+}
+
 // Config is what the panel sends to a node (and to its own engine).
 type Config struct {
 	Version   int64        `json:"version"`
@@ -62,6 +81,7 @@ type Config struct {
 	Reserved  []store.Port `json:"reserved,omitempty"`
 	Trusted   []string     `json:"trusted,omitempty"` // the panel: may reach any name (Telegram through a node)
 	Geo       string       `json:"geo,omitempty"`     // the panel's geo files version: an older node updates its own
+	Tun       *TunConf     `json:"tun,omitempty"`
 }
 
 // Stats is a snapshot of counters since the last call (deltas) plus gauges.
@@ -89,6 +109,7 @@ type Engine struct {
 	cfg      atomic.Pointer[compiled]
 	res      atomic.Pointer[resolver.Resolver]
 	l4       *nftL4
+	tun      *xrayTun
 	mu       sync.Mutex
 	l7ln     []net.Listener
 	selfIPs  map[netip.Addr]bool
@@ -124,6 +145,7 @@ type Options struct {
 	Geo    *geo.Store
 	Events func(logs.Conn)
 	ACME   func(host, path string) ([]byte, bool)
+	Dir    string // where the TUN configuration is written
 	// L7Ports overrides 443 and 80 (tests).
 	HTTPSPort, HTTPPort int
 }
@@ -142,6 +164,7 @@ func New(o Options) *Engine {
 	r, _ := resolver.New(nil, 20000)
 	e.res.Store(r)
 	e.l4 = newL4(o.Log)
+	e.tun = newTun(o.Log, o.Dir)
 	if o.Geo != nil {
 		o.Geo.OnChange(func(*geo.Files) {
 			e.applyMu.Lock()
@@ -234,6 +257,9 @@ func (e *Engine) apply(cfg Config) error {
 	if err := e.l4.apply(cfg, allowed); err != nil {
 		errs = append(errs, fmt.Errorf("layer 4: %w", err))
 	}
+	if err := e.tun.apply(cfg.Tun); err != nil {
+		errs = append(errs, fmt.Errorf("tun: %w", err))
+	}
 	e.refreshSelf(cfg.Pool) // after Layer 4 added the pool IPs to the interface
 	return errors.Join(errs...)
 }
@@ -283,9 +309,13 @@ func (e *Engine) Stats() Stats {
 	return s
 }
 
+// TunStatus reports the xray-core TUN process.
+func (e *Engine) TunStatus() TunStatus { return e.tun.status() }
+
 // Close stops everything and removes the Layer 4 rules.
 func (e *Engine) Close() {
 	e.setL7(false)
+	e.tun.close()
 	e.l4.close()
 }
 

@@ -254,7 +254,7 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 		log.Warn("geo files unavailable", "err", err)
 	}
 	s.geo = gs
-	s.eng = engine.New(engine.Options{Log: log, Geo: gs, Events: s.addEvent})
+	s.eng = engine.New(engine.Options{Log: log, Geo: gs, Events: s.addEvent, Dir: nd})
 	if b, err := os.ReadFile(filepath.Join(nd, "config.json")); err == nil {
 		var cfg engine.Config
 		if json.Unmarshal(b, &cfg) == nil {

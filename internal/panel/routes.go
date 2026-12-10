@@ -206,6 +206,19 @@ func (w *webServer) routes() []route {
 		{Method: "PATCH", Path: "/clients/{id}", Group: "Clients", Title: "Turn a client on or off", Auth: admin, Params: []param{idParam, p("enabled", "body", "boolean", true, "")}, Body: `{"enabled": false}`, Returns: clientJSON, h: w.toggleClient},
 		{Method: "DELETE", Path: "/clients/{id}", Group: "Clients", Title: "Delete a client", Auth: admin, Desc: "Its IPs can no longer use the resolver.", Params: []param{idParam}, Returns: okJSON, h: w.deleteClient},
 		{Method: "POST", Path: "/clients/{id}/reset", Group: "Clients", Title: "Reset usage", Auth: admin, Desc: "Sets the client's used data to zero and starts a new period.", Params: []param{idParam}, Returns: clientJSON, h: w.resetClient},
+		{Method: "POST", Path: "/clients/{id}/connect", Group: "Clients", Title: "New registration link", Auth: admin,
+			Desc:   "Replaces the client's registration key: the old link stops working. The link is the panel's connect page with ?key= this value.",
+			Params: []param{idParam}, Returns: `{"connect_key": "Kj3…"}`, h: w.rotateConnect},
+
+		// ---- registration page ----
+		{Method: "GET", Path: "/connect", Group: "Registration", Title: "Registration state", Auth: public,
+			Desc:    "Called by the public connect page, not by API clients. Gives the address the request came from, and the client the key belongs to. Turn the page on in Settings > General (connect).",
+			Params:  []param{p("key", "query", "string", false, "the client's registration key; without it only the address comes back")},
+			Returns: `{"enabled": true, "ip": "198.51.100.7", "registered": true, "client": {"name": "Office", "enabled": true, "limit_gb": 50, "speed_mbps": 2, "used_bytes": 0, "blocked": false}}`, h: w.connectInfo},
+		{Method: "POST", Path: "/connect", Group: "Registration", Title: "Register this address", Auth: public,
+			Desc:   "Registers the address the request came from to the client of the key, replacing the address its link registered before. Five wrong keys in 15 minutes block the address. Needs the panel's own header X-DNS-UI: 1, so another site cannot register a visitor's address.",
+			Params: []param{p("key", "body", "string", true, "the client's registration key")},
+			Body:   `{"key": "Kj3…"}`, Returns: `{"ok": true, "ip": "198.51.100.7", "client": {...}}`, h: w.connectRegister},
 
 		// ---- logs ----
 		{Method: "GET", Path: "/logs/info", Group: "Logs", Title: "Log storage", Auth: admin, Desc: "Database size, free disk, growth per month, row counts and warnings of the last 24 hours.",
@@ -233,13 +246,14 @@ func (w *webServer) routes() []route {
 
 		// ---- settings ----
 		{Method: "GET", Path: "/settings", Group: "Settings", Title: "All settings", Auth: admin, Desc: "Every settings section, the certificate in use and the account. Secrets come back as ********; send that value back to keep a secret unchanged.",
-			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "server_ip": "203.0.113.10", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
+			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "tun": {...}, "tun_status": {"running": false}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "server_ip": "203.0.113.10", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
 		section("general", "General settings", "Changing the port, the path or the listen IP restarts the web server: the answer then has the new address in redirect.",
 			[]param{
 				p("port", "body", "integer", false, "panel port"), p("path", "body", "string", false, "panel path, starts and ends with / (letters, digits and . _ ~ - /)"),
 				p("listen_ip", "body", "string", false, "address the panel listens on, empty for all"), p("domain", "body", "string", false, "the panel's address: a domain like panel.example.com or an IP address, used for SSL and node links"),
 				p("whitelist", "body", "boolean", false, "only clients may use the resolver"), p("public_limit_gb", "body", "number", false, "public mode: data per IP and month, 0 for no limit"),
-				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"), p("retention", "body", "boolean", false, "delete logs older than one month"),
+				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"), p("connect", "body", "boolean", false, "the client IP registration page"),
+				p("retention", "body", "boolean", false, "delete logs older than one month"),
 			}, `{"whitelist": true, "retention": true}`),
 		section("ssl", "SSL", "The panel's certificate, also used by DNS over TLS and HTTPS, for the address in general.domain. An IP address gets a short-lived Let's Encrypt certificate (about 6 days) that renews on its own; it needs http, not cf. Then call POST /ssl/obtain.",
 			[]param{
@@ -265,6 +279,14 @@ func (w *webServer) routes() []route {
 			}, `{"enabled": true, "token": "123456:ABC...", "chat_id": "11223344", "backup": true, "backup_interval_h": 24, "backup_password": "********"}`),
 		section("api", "API on or off", "When it is off every token is refused (sessions still work). Turning it off with a token locks that token out too.",
 			[]param{p("enabled", "body", "boolean", false, "")}, `{"enabled": true}`),
+		section("tun", "Xray TUN settings", "An xray-core TUN interface on the panel and every node, beside the Layer 7 and Layer 4 forwarding. Outbounds and routing are xray JSON: paste the outbounds (a VLESS, VMess or other proxy) and routing rules. Empty outbounds connect directly. The status of the panel's own process is in GET /settings (tun_status).",
+			[]param{
+				p("enabled", "body", "boolean", false, ""), p("binary", "body", "string", false, "xray-core binary, a name on PATH or a path"),
+				p("interface", "body", "string", false, "the TUN interface name (default xray0)"), p("mtu", "body", "integer", false, "576 to 65535 (default 1500)"),
+				p("gateway", "body", "string[]", false, "interface addresses, like 10.66.66.1/24"), p("dns", "body", "string[]", false, "DNS servers set on the interface (Windows)"),
+				p("auto_route", "body", "boolean", false, "let xray add the default routes"), p("outbounds", "body", "string", false, "xray outbounds as a JSON array"),
+				p("routing", "body", "string", false, "xray routing as a JSON object"),
+			}, `{"enabled": true, "binary": "xray", "interface": "xray0", "mtu": 1500, "gateway": ["10.66.66.1/24"], "auto_route": true, "outbounds": "[{\"tag\":\"proxy\",\"protocol\":\"vless\",...}]"}`),
 		section("update", "Update settings", "", []param{p("nodes_too", "body", "boolean", false, "update the nodes after the panel"), p("check_daily", "body", "boolean", false, "look for a new release every day")}, `{"nodes_too": true, "check_daily": true}`),
 
 		// ---- DNS server ----
@@ -315,6 +337,11 @@ func (w *webServer) routes() []route {
 			Returns: `{"secret": "JBSWY3DPEHPK3PXP", "url": "otpauth://totp/DNS-UI:admin?secret=JBSWY3DPEHPK3PXP&issuer=DNS-UI"}`, h: w.totpSetup},
 		{Method: "POST", Path: "/panel/restart", Group: "Account", Title: "Restart the panel", Auth: admin, Desc: "Restarts DNS-UI on the panel server (systemd starts it again in a few seconds).", Returns: okJSON, h: w.panelRestart},
 		{Method: "GET", Path: "/docs", Group: "Account", Title: "This documentation", Auth: admin, Desc: "Every API call, as JSON. The API page of the panel is made from it.", Returns: `{"version": "v0.2.0", "base": "https://panel.example.com:2053/secret/api/v1", "enabled": true, "routes": [{"method": "GET", "path": "/groups", ...}]}`, h: w.docs},
+
+		// ---- MCP ----
+		{Method: "POST", Path: "/mcp", Group: "MCP", Title: "Model Context Protocol", Auth: public,
+			Desc: "MCP endpoint (Streamable HTTP, JSON-RPC 2.0) for AI clients. Needs the API on and a token: Authorization: Bearer. Tools cover the panel's own calls: status, nodes, groups, clients, logs and settings. GET is not used; every message is a POST.",
+			Body: `{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "editor", "version": "1.0"}}}`, Returns: `{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "dns-ui", "version": "v0.2.0"}}}`, h: w.mcpHTTP},
 	}
 }
 

@@ -55,8 +55,9 @@ func TestPanelCallsExist(t *testing.T) {
 	if len(src) == 0 {
 		t.Skip("web sources not found")
 	}
-	// get('path'), or a path built like 'nodes/' + n.id + '/restart'
-	call := regexp.MustCompile(`\b(get|post|put|del|patch)(?:<[^>]*>)?\('([a-z/]+)'(\s*\+\s*[\w.!()']+(?:\s*\+\s*'([a-z/]+)')?)?`)
+	// get('path'), or a path built like 'nodes/' + n.id + '/restart'. A leading dot is a method
+	// on another object (URLSearchParams.get), not an API call.
+	call := regexp.MustCompile(`(?:^|[^.\w])(get|post|put|del|patch)(?:<[^>]*>)?\('([a-z/]+)'(\s*\+\s*[\w.!()']+(?:\s*\+\s*'([a-z/]+)')?)?`)
 	method := map[string]string{"get": "GET", "post": "POST", "put": "PUT", "del": "DELETE", "patch": "PATCH"}
 	n := 0
 	for _, f := range src {
@@ -65,6 +66,8 @@ func TestPanelCallsExist(t *testing.T) {
 			path := m[2]
 			if m[3] != "" { // built from an id or a name: try a sample value
 				switch {
+				case path == "connect" && m[1] == "get":
+					// the page adds ?key=..., the route is /connect
 				case path == "logs/" && m[1] == "get":
 					path += "audit"
 				case path == "logs/":

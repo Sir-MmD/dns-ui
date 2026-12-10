@@ -3,10 +3,12 @@ import { bindSvc, refresh as refreshDns } from '../svc';
 
 interface Listener { proto: string; ip: string; port: number; path?: string; enabled: boolean }
 interface Settings {
-  general: { listen_ip: string; port: number; path: string; domain: string; whitelist: boolean; public_limit_gb: number; public_speed_mbps: number; retention: boolean };
+  general: { listen_ip: string; port: number; path: string; domain: string; whitelist: boolean; public_limit_gb: number; public_speed_mbps: number; connect: boolean; retention: boolean };
   ssl: { method: string; email: string; http_port: number; cf_token: string; cert_path: string; key_path: string; auto_renew: boolean };
   cert: { domain: string; issuer: string; expires: number; days: number; valid: boolean; short: boolean };
   dns: { listeners: Listener[]; upstreams: string[]; cache: boolean; ttl: number };
+  tun: { enabled: boolean; binary: string; interface: string; mtu: number; gateway: string[]; dns: string[]; auto_route: boolean; outbounds: string; routing: string };
+  tun_status: { running: boolean; since?: number; error?: string };
   geo: { interval_h: number };
   telegram: { enabled: boolean; token: string; chat_id: string; via: number; notify: { login: boolean; failed_login: boolean; node_down: boolean; cert_expiry: boolean }; backup: boolean; backup_interval_h: number; backup_password: string };
   api: { enabled: boolean };
@@ -46,6 +48,7 @@ start(async () => {
     const g = S.general;
     inp('g-ip').value = g.listen_ip; inp('g-port').value = String(g.port); inp('g-path').value = g.path; inp('g-domain').value = g.domain;
     inp('g-plimit').value = String(g.public_limit_gb); inp('g-pspeed').value = String(g.public_speed_mbps);
+    inp('g-connect').checked = g.connect;
     inp('ret').checked = g.retention; retDraw(); pub();
   }
   function retDraw() {
@@ -56,7 +59,8 @@ start(async () => {
   async function saveGeneral(extra: Record<string, unknown> = {}) {
     const g = Object.assign({}, S.general, {
       listen_ip: inp('g-ip').value.trim(), port: +inp('g-port').value, path: inp('g-path').value.trim(), domain: inp('g-domain').value.trim(),
-      public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0, retention: inp('ret').checked,
+      public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0,
+      connect: inp('g-connect').checked, retention: inp('ret').checked,
     }, extra);
     const r = await put<{ redirect?: string }>('settings/general', g);
     S.general = g;
@@ -65,6 +69,7 @@ start(async () => {
     refreshStatus();
   }
   fillGeneral();
+  inp('g-connect').addEventListener('change', () => { saveGeneral().catch(fail); });
   get('logs/info').then(i => { logInfo = i; $('ret-size').textContent = bytes(i.size); retDraw(); }).catch(() => { /* ignore */ });
   inp('ret').addEventListener('change', () => {
     if (inp('ret').checked) { saveGeneral({ retention: true }).catch(fail); retDraw(); return; }
@@ -138,6 +143,23 @@ start(async () => {
   }
   fillDNS();
   refreshDns();
+
+  // ---- TUN ----
+  function fillTun() {
+    const t = S.tun, st = S.tun_status;
+    inp('tun-on').checked = t.enabled; inp('tun-bin').value = t.binary; inp('tun-if').value = t.interface;
+    inp('tun-mtu').value = String(t.mtu); inp('tun-auto').checked = t.auto_route;
+    $<HTMLTextAreaElement>('tun-gw').value = (t.gateway || []).join('\n');
+    $<HTMLTextAreaElement>('tun-dns').value = (t.dns || []).join('\n');
+    $<HTMLTextAreaElement>('tun-out').value = t.outbounds;
+    $<HTMLTextAreaElement>('tun-routing').value = t.routing;
+    const pill = $('tun-pill');
+    pill.className = 'pill ' + (st.running ? 'pill--ok' : st.error ? 'pill--error' : 'pill--off');
+    pill.textContent = st.running ? 'Running' : st.error ? 'Error' : 'Off';
+    $('tun-state').textContent = st.running ? 'xray-core has run since ' + ago(st.since || 0) + '.'
+      : st.error || (t.enabled ? 'Not running. Save to start it.' : 'Not running.');
+  }
+  fillTun();
 
   // ---- geo ----
   async function fillGeo() {
@@ -305,6 +327,19 @@ start(async () => {
         S.dns = Object.assign(S.dns, body);
         if (r.warning) toast(r.warning, 'err'); else toast('Saved, listeners restarted');
         setTimeout(refreshDns, 800);
+      } else if (sec === 'tun') {
+        const body = {
+          enabled: inp('tun-on').checked, binary: inp('tun-bin').value.trim(), interface: inp('tun-if').value.trim(),
+          mtu: +inp('tun-mtu').value || 0,
+          gateway: $<HTMLTextAreaElement>('tun-gw').value.split('\n').map(x => x.trim()).filter(Boolean),
+          dns: $<HTMLTextAreaElement>('tun-dns').value.split('\n').map(x => x.trim()).filter(Boolean),
+          auto_route: inp('tun-auto').checked,
+          outbounds: $<HTMLTextAreaElement>('tun-out').value.trim(), routing: $<HTMLTextAreaElement>('tun-routing').value.trim(),
+        };
+        const r = await put<{ warning?: string }>('settings/tun', body);
+        S.tun = Object.assign(S.tun, body);
+        S.tun_status = (await get<Settings>('settings')).tun_status; fillTun();
+        if (r.warning) toast('Saved, but: ' + r.warning, 'err'); else toast('Saved');
       } else if (sec === 'geo') { await put('settings/geo', { interval_h: +sel('geo-int').value }); toast('Saved'); }
       else if (sec === 'telegram') { await put('settings/telegram', tgBody()); toast('Saved'); }
     } catch (er) { fail(er); } finally { b.classList.remove('busy'); }

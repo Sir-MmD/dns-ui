@@ -93,6 +93,8 @@ var migrations = []string{
 		up INTEGER NOT NULL, down INTEGER NOT NULL, conns INTEGER NOT NULL,
 		PRIMARY KEY(minute, node_id, layer)) WITHOUT ROWID;`,
 	`CREATE TABLE public_usage (ip TEXT NOT NULL, period TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(ip, period)) WITHOUT ROWID;`,
+	`ALTER TABLE clients ADD COLUMN connect_key TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE clients ADD COLUMN connect_ip TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {

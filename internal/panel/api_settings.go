@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
+	"github.com/Sir-MmD/dns-ui/internal/engine"
 	"github.com/Sir-MmD/dns-ui/internal/geo"
 	"github.com/Sir-MmD/dns-ui/internal/resolver"
 	"github.com/Sir-MmD/dns-ui/internal/store"
@@ -40,6 +43,15 @@ func keep(in, old string) string {
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
+var tunIface = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+
+func tunStatusOf(p *Panel) engine.TunStatus {
+	if p.Engine == nil {
+		return engine.TunStatus{}
+	}
+	return p.Engine.TunStatus()
+}
+
 func (w *webServer) getSettings(rw http.ResponseWriter, r *http.Request) {
 	ssl := config.LoadSSL(w.p.DB)
 	ssl.CFToken = mask(ssl.CFToken)
@@ -53,19 +65,21 @@ func (w *webServer) getSettings(rw http.ResponseWriter, r *http.Request) {
 		acct["totp"] = a.TOTPSecret != ""
 	}
 	writeJSON(rw, map[string]any{
-		"general":   config.LoadGeneral(w.p.DB),
-		"ssl":       ssl,
-		"cert":      w.p.certInfo(),
-		"dns":       config.LoadDNS(w.p.DB),
-		"geo":       config.LoadGeo(w.p.DB),
-		"telegram":  tg,
-		"api":       config.LoadAPI(w.p.DB),
-		"update":    config.LoadUpdate(w.p.DB),
-		"account":   acct,
-		"base_url":  w.baseURL(r),
-		"server_ip": w.serverIP(),
-		"version":   version.Version,
-		"built":     version.Built,
+		"general":    config.LoadGeneral(w.p.DB),
+		"ssl":        ssl,
+		"cert":       w.p.certInfo(),
+		"dns":        config.LoadDNS(w.p.DB),
+		"geo":        config.LoadGeo(w.p.DB),
+		"telegram":   tg,
+		"api":        config.LoadAPI(w.p.DB),
+		"update":     config.LoadUpdate(w.p.DB),
+		"tun":        config.LoadTun(w.p.DB),
+		"tun_status": tunStatusOf(w.p),
+		"account":    acct,
+		"base_url":   w.baseURL(r),
+		"server_ip":  w.serverIP(),
+		"version":    version.Version,
+		"built":      version.Built,
 	})
 }
 
@@ -285,6 +299,65 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.p.DB.PutJSON(config.KeyAPI, v)
 		w.audit(r, "change", "Settings changed", fmt.Sprintf("API enabled: %v", v.Enabled), "saved")
+	case config.KeyTun:
+		old := config.LoadTun(w.p.DB)
+		v := old
+		if err := json.Unmarshal(body, &v); err != nil {
+			fail(err.Error())
+			return
+		}
+		v.Binary = strings.TrimSpace(v.Binary)
+		v.Interface = strings.TrimSpace(v.Interface)
+		if v.Interface == "" {
+			v.Interface = "xray0"
+		}
+		if !tunIface.MatchString(v.Interface) {
+			fail("the interface name must be 1 to 15 letters, digits, dots, dashes or underscores")
+			return
+		}
+		if v.MTU == 0 {
+			v.MTU = 1500
+		}
+		if v.MTU < 576 || v.MTU > 65535 {
+			fail("the MTU must be between 576 and 65535")
+			return
+		}
+		var gateway []string
+		for _, g := range v.Gateway {
+			if g = strings.TrimSpace(g); g == "" {
+				continue
+			}
+			if _, err := netip.ParsePrefix(g); err != nil {
+				fail(g + " is not an address with a prefix, like 10.66.66.1/24")
+				return
+			}
+			gateway = append(gateway, g)
+		}
+		v.Gateway = gateway
+		if v.Outbounds != "" {
+			var arr []json.RawMessage
+			if err := json.Unmarshal([]byte(v.Outbounds), &arr); err != nil {
+				fail("outbounds must be a JSON array of xray outbounds")
+				return
+			}
+		}
+		if v.Routing != "" {
+			var routing map[string]any
+			if err := json.Unmarshal([]byte(v.Routing), &routing); err != nil {
+				fail("routing must be a JSON object")
+				return
+			}
+		}
+		if v.Enabled && v.Binary == "" {
+			fail("enter the xray-core binary")
+			return
+		}
+		w.p.DB.PutJSON(config.KeyTun, v)
+		w.audit(r, "change", "Settings changed", "TUN enabled: "+fmt.Sprint(v.Enabled), "saved")
+		w.p.Rebuild()
+		if st := tunStatusOf(w.p); st.Error != "" {
+			out["warning"] = st.Error
+		}
 	case config.KeyUpdate:
 		old := config.LoadUpdate(w.p.DB)
 		var v struct {

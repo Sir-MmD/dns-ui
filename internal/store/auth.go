@@ -49,10 +49,17 @@ func RandomString(n int) string {
 // RandomAlnum returns a random string of letters and digits.
 func RandomAlnum(n int) string {
 	const set = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	// Discard the byte values that would make some letters more likely than others.
+	limit := 256 - 256%len(set)
 	b := make([]byte, n)
-	rand.Read(b)
-	for i := range b {
-		b[i] = set[int(b[i])%len(set)]
+	var r [1]byte
+	for i := 0; i < n; {
+		rand.Read(r[:])
+		if int(r[0]) >= limit {
+			continue
+		}
+		b[i] = set[int(r[0])%len(set)]
+		i++
 	}
 	return string(b)
 }

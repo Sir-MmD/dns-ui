@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"strings"
@@ -91,6 +92,8 @@ type Client struct {
 	Expires     string   `json:"expires"`
 	UsedBytes   int64    `json:"used_bytes"`
 	PeriodStart int64    `json:"period_start"`
+	ConnectKey  string   `json:"connect_key,omitempty"` // the client's registration link
+	ConnectIP   string   `json:"connect_ip,omitempty"`  // the address that link registered last
 	Created     int64    `json:"created"`
 }
 
@@ -269,13 +272,13 @@ func (d *DB) DeleteGroup(id int64) error {
 
 // ---- clients ----
 
-const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created`
+const clientCols = `id,name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created,connect_key,connect_ip`
 
 func scanClient(sc interface{ Scan(...any) error }) (*Client, error) {
 	var c Client
 	var en, all int
 	var ips, grp string
-	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart, &c.Created); err != nil {
+	if err := sc.Scan(&c.ID, &c.Name, &en, &ips, &all, &grp, &c.LimitGB, &c.SpeedMbps, &c.Reset, &c.Expires, &c.UsedBytes, &c.PeriodStart, &c.Created, &c.ConnectKey, &c.ConnectIP); err != nil {
 		return nil, err
 	}
 	c.Enabled, c.AllGroups = en == 1, all == 1
@@ -315,22 +318,40 @@ func (d *DB) Client(id int64) (*Client, error) {
 	return c, err
 }
 
+// ClientByConnectKey finds the client whose registration link has this key. The comparison is
+// constant time so the answer gives nothing away about keys that do not match.
+func (d *DB) ClientByConnectKey(key string) (*Client, error) {
+	if key == "" {
+		return nil, ErrNotFound
+	}
+	cs, err := d.Clients()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		if c.ConnectKey != "" && subtle.ConstantTimeCompare([]byte(c.ConnectKey), []byte(key)) == 1 {
+			return c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 func (d *DB) SaveClient(c *Client) error {
 	if c.ID == 0 {
 		c.Created = now()
 		if c.PeriodStart == 0 {
 			c.PeriodStart = c.Created
 		}
-		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart, c.Created)
+		res, err := d.W.Exec(`INSERT INTO clients(name,enabled,ips,all_groups,group_ids,limit_gb,speed_mbps,reset,expires,used_bytes,period_start,created,connect_key,connect_ip) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.UsedBytes, c.PeriodStart, c.Created, c.ConnectKey, c.ConnectIP)
 		if err != nil {
 			return err
 		}
 		c.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=? WHERE id=?`,
-		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.ID)
+	_, err := d.W.Exec(`UPDATE clients SET name=?,enabled=?,ips=?,all_groups=?,group_ids=?,limit_gb=?,speed_mbps=?,reset=?,expires=?,connect_key=?,connect_ip=? WHERE id=?`,
+		c.Name, b2i(c.Enabled), js(c.IPs), b2i(c.AllGroups), js(c.Groups), c.LimitGB, c.SpeedMbps, c.Reset, c.Expires, c.ConnectKey, c.ConnectIP, c.ID)
 	return err
 }
 

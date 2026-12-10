@@ -253,6 +253,10 @@ func (w *webServer) app() http.Handler {
 				return
 			}
 			w.page(rw, r, "login.html")
+		case p == "/connect":
+			w.page(rw, r, "connect.html")
+		case p == "/manifest.webmanifest" || p == "/connect-sw.js":
+			w.asset(rw, r, strings.TrimPrefix(p, "/"))
 		case p == "/node.sh":
 			w.nodeScript(rw, r)
 		case strings.HasPrefix(p, "/dl/dns-ui-linux-"):
@@ -287,6 +291,8 @@ func (w *webServer) asset(rw http.ResponseWriter, r *http.Request, name string) 
 		rw.Header().Set("Content-Type", "image/svg+xml")
 	case ".woff2":
 		rw.Header().Set("Content-Type", "font/woff2")
+	case ".webmanifest":
+		rw.Header().Set("Content-Type", "application/manifest+json")
 	}
 	rw.Header().Set("Cache-Control", "no-cache")
 	rw.Write(b)
