@@ -42,6 +42,7 @@ type Panel struct {
 	web      *webServer
 	cfgVer   atomic.Int64
 	buildMu  sync.Mutex
+	portalMu sync.Mutex
 	certMu   sync.RWMutex
 	cert     *tls.Certificate
 	selfCert *tls.Certificate
