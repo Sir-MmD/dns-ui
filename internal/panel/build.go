@@ -20,10 +20,11 @@ type snapshot struct {
 	clients []*store.Client
 	gen     config.General
 	dns     config.DNS
+	tun     config.Tun
 }
 
 func (p *Panel) snapshot() (*snapshot, error) {
-	s := &snapshot{gen: config.LoadGeneral(p.DB), dns: config.LoadDNS(p.DB)}
+	s := &snapshot{gen: config.LoadGeneral(p.DB), dns: config.LoadDNS(p.DB), tun: config.LoadTun(p.DB)}
 	var err error
 	if s.groups, err = p.DB.Groups(); err != nil {
 		return nil, err
@@ -141,6 +142,10 @@ func (p *Panel) Rebuild() {
 	for _, n := range s.nodes {
 		cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4, Pool: n.Pool,
 			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: p.Geo.Get().Version}
+		if s.tun.Enabled {
+			cfg.Tun = &engine.TunConf{Binary: s.tun.Binary, Interface: s.tun.Interface, MTU: s.tun.MTU, Gateway: s.tun.Gateway,
+				DNS: s.tun.DNS, AutoRoute: s.tun.AutoRoute, Outbounds: s.tun.Outbounds, Routing: s.tun.Routing}
+		}
 		if !n.Local {
 			cfg.Trusted = trusted
 		}

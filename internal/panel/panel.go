@@ -92,6 +92,7 @@ func (p *Panel) Run(ctx context.Context) error {
 	p.Engine = engine.New(engine.Options{
 		Log: p.Log.With("comp", "engine"),
 		Geo: p.Geo,
+		Dir: p.Dir,
 		Events: func(c logs.Conn) {
 			if a, err := netip.ParseAddr(c.Client); err == nil {
 				c.CC = p.Country(a)

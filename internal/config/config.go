@@ -77,6 +77,20 @@ type Telegram struct {
 	LastBackup      int64  `json:"last_backup"`
 }
 
+// Tun is Settings > TUN: an xray-core TUN interface that carries system traffic beside the
+// node forwarding. Outbounds and Routing are xray JSON documents, kept as text.
+type Tun struct {
+	Enabled   bool     `json:"enabled"`
+	Binary    string   `json:"binary"`    // xray-core binary, a name on PATH or a path
+	Interface string   `json:"interface"` // the TUN interface name
+	MTU       int      `json:"mtu"`
+	Gateway   []string `json:"gateway"` // addresses of the interface
+	DNS       []string `json:"dns"`     // DNS servers pushed to the interface (Windows)
+	AutoRoute bool     `json:"auto_route"`
+	Outbounds string   `json:"outbounds"` // JSON array; empty is a direct connection
+	Routing   string   `json:"routing"`   // JSON object; empty leaves xray's defaults
+}
+
 // API is Settings > API.
 type API struct {
 	Enabled bool `json:"enabled"`
@@ -121,6 +135,10 @@ func DefaultTelegram() Telegram {
 	return Telegram{Notify: Notify{Login: true, FailedLogin: true, NodeDown: true, CertExpiry: true}, Backup: true, BackupIntervalH: 24}
 }
 
+func DefaultTun() Tun {
+	return Tun{Binary: "xray", Interface: "xray0", MTU: 1500, Gateway: []string{"10.66.66.1/24"}, DNS: []string{"1.1.1.1", "8.8.8.8"}, AutoRoute: true}
+}
+
 func DefaultAPI() API { return API{Enabled: true} }
 
 func DefaultUpdate() Update { return Update{NodesToo: true, CheckDaily: true} }
@@ -134,6 +152,7 @@ const (
 	KeyTelegram = "telegram"
 	KeyAPI      = "api"
 	KeyUpdate   = "update"
+	KeyTun      = "tun"
 )
 
 // Load reads a section with its defaults filled in.
@@ -167,6 +186,12 @@ func LoadGeo(db *store.DB) Geo {
 func LoadTelegram(db *store.DB) Telegram {
 	v := DefaultTelegram()
 	db.GetJSON(KeyTelegram, &v)
+	return v
+}
+
+func LoadTun(db *store.DB) Tun {
+	v := DefaultTun()
+	db.GetJSON(KeyTun, &v)
 	return v
 }
 

@@ -49,6 +49,7 @@
           <button class="vtab" data-tab="general"><svg class="icon icon-16"><use href="#i-sliders"></use></svg>General</button>
           <button class="vtab" data-tab="ssl"><svg class="icon icon-16"><use href="#i-lock"></use></svg>SSL</button>
           <button class="vtab" data-tab="dns"><svg class="icon icon-16"><use href="#i-globe"></use></svg>DNS Server</button>
+          <button class="vtab" data-tab="tun"><svg class="icon icon-16"><use href="#i-route"></use></svg>TUN</button>
           <button class="vtab" data-tab="geo"><svg class="icon icon-16"><use href="#i-map"></use></svg>Geo files</button>
           <button class="vtab" data-tab="backup"><svg class="icon icon-16"><use href="#i-archive"></use></svg>Backup</button>
           <button class="vtab" data-tab="telegram"><svg class="icon icon-16"><use href="#i-send"></use></svg>Telegram</button>
@@ -123,6 +124,30 @@
               <div class="set-row"><div><b>Cache</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="d-cache" aria-label="Cache"><i></i></label></div></div>
               <div class="set-row"><div><b>Answer TTL</b><small>For names in DNS groups, in seconds.</small></div><div class="ctl"><input class="input mono" id="d-ttl"></div></div>
               <div class="set-foot"><button class="btn btn--primary" data-save="dns">Save</button></div>
+            </div>
+          </section>
+
+          <!-- TUN -->
+          <section class="spane" data-pane="tun">
+            <div class="set-card">
+              <div class="set-title">xray-core TUN</div>
+              <div class="set-row"><div><b>Enabled</b><small>Runs beside the Layer 7 and Layer 4 forwarding: those keep working, and a TUN change restarts only xray-core.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="tun-on" aria-label="TUN enabled"><i></i></label></div></div>
+              <div class="set-row"><div><b>Process</b><small id="tun-state">Not running.</small></div><div class="ctl"><span class="pill pill--off" id="tun-pill">Off</span></div></div>
+              <div class="set-row"><div><b>Binary</b><small>The xray-core program, a name on PATH or a path on the server.</small></div><div class="ctl"><input class="input mono" id="tun-bin" placeholder="xray"></div></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Interface</div>
+              <div class="set-row"><div><b>Name</b><small>At most 15 letters, digits, dots, dashes or underscores.</small></div><div class="ctl"><input class="input mono" id="tun-if" placeholder="xray0"></div></div>
+              <div class="set-row"><div><b>MTU</b></div><div class="ctl"><input class="input mono" id="tun-mtu"></div></div>
+              <div class="set-row" style="align-items:flex-start"><div><b>Addresses</b><small>One per line, with a prefix, like 10.66.66.1/24.</small></div><div class="ctl"><textarea class="textarea mono" rows="2" id="tun-gw"></textarea></div></div>
+              <div class="set-row" style="align-items:flex-start"><div><b>DNS servers</b><small>Set on the interface where the platform uses them (Windows). One per line.</small></div><div class="ctl"><textarea class="textarea mono" rows="2" id="tun-dns"></textarea></div></div>
+              <div class="set-row"><div><b>Add the default routes</b><small>Lets xray-core send all system traffic through the tunnel.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="tun-auto" aria-label="Add the default routes"><i></i></label></div></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Outbounds and routing</div>
+              <div class="set-row" style="align-items:flex-start"><div><b>Outbounds</b><small>xray JSON array: your VLESS, VMess, Trojan or other proxy. Empty connects directly.</small></div><div class="ctl"><textarea class="textarea mono" rows="6" id="tun-out" placeholder='[{"tag":"proxy","protocol":"vless","settings":{...}}]'></textarea></div></div>
+              <div class="set-row" style="align-items:flex-start"><div><b>Routing</b><small>xray JSON object with the rules, as in an xray config. Empty uses xray's defaults.</small></div><div class="ctl"><textarea class="textarea mono" rows="4" id="tun-routing" placeholder='{"rules":[...]}'></textarea></div></div>
+              <div class="set-foot"><button class="btn btn--primary" data-save="tun">Save</button></div>
             </div>
           </section>
 

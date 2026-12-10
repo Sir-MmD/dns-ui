@@ -233,13 +233,14 @@ func (w *webServer) routes() []route {
 
 		// ---- settings ----
 		{Method: "GET", Path: "/settings", Group: "Settings", Title: "All settings", Auth: admin, Desc: "Every settings section, the certificate in use and the account. Secrets come back as ********; send that value back to keep a secret unchanged.",
-			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "server_ip": "203.0.113.10", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
+			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "tun": {...}, "tun_status": {"running": false}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "server_ip": "203.0.113.10", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
 		section("general", "General settings", "Changing the port, the path or the listen IP restarts the web server: the answer then has the new address in redirect.",
 			[]param{
 				p("port", "body", "integer", false, "panel port"), p("path", "body", "string", false, "panel path, starts and ends with / (letters, digits and . _ ~ - /)"),
 				p("listen_ip", "body", "string", false, "address the panel listens on, empty for all"), p("domain", "body", "string", false, "the panel's address: a domain like panel.example.com or an IP address, used for SSL and node links"),
 				p("whitelist", "body", "boolean", false, "only clients may use the resolver"), p("public_limit_gb", "body", "number", false, "public mode: data per IP and month, 0 for no limit"),
-				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"), p("retention", "body", "boolean", false, "delete logs older than one month"),
+				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"),
+				p("retention", "body", "boolean", false, "delete logs older than one month"),
 			}, `{"whitelist": true, "retention": true}`),
 		section("ssl", "SSL", "The panel's certificate, also used by DNS over TLS and HTTPS, for the address in general.domain. An IP address gets a short-lived Let's Encrypt certificate (about 6 days) that renews on its own; it needs http, not cf. Then call POST /ssl/obtain.",
 			[]param{
@@ -265,6 +266,14 @@ func (w *webServer) routes() []route {
 			}, `{"enabled": true, "token": "123456:ABC...", "chat_id": "11223344", "backup": true, "backup_interval_h": 24, "backup_password": "********"}`),
 		section("api", "API on or off", "When it is off every token is refused (sessions still work). Turning it off with a token locks that token out too.",
 			[]param{p("enabled", "body", "boolean", false, "")}, `{"enabled": true}`),
+		section("tun", "Xray TUN settings", "An xray-core TUN interface on the panel and every node, beside the Layer 7 and Layer 4 forwarding. Outbounds and routing are xray JSON: paste the outbounds (a VLESS, VMess or other proxy) and routing rules. Empty outbounds connect directly. The status of the panel's own process is in GET /settings (tun_status).",
+			[]param{
+				p("enabled", "body", "boolean", false, ""), p("binary", "body", "string", false, "xray-core binary, a name on PATH or a path"),
+				p("interface", "body", "string", false, "the TUN interface name (default xray0)"), p("mtu", "body", "integer", false, "576 to 65535 (default 1500)"),
+				p("gateway", "body", "string[]", false, "interface addresses, like 10.66.66.1/24"), p("dns", "body", "string[]", false, "DNS servers set on the interface (Windows)"),
+				p("auto_route", "body", "boolean", false, "let xray add the default routes"), p("outbounds", "body", "string", false, "xray outbounds as a JSON array"),
+				p("routing", "body", "string", false, "xray routing as a JSON object"),
+			}, `{"enabled": true, "binary": "xray", "interface": "xray0", "mtu": 1500, "gateway": ["10.66.66.1/24"], "auto_route": true, "outbounds": "[{\"tag\":\"proxy\",\"protocol\":\"vless\",...}]"}`),
 		section("update", "Update settings", "", []param{p("nodes_too", "body", "boolean", false, "update the nodes after the panel"), p("check_daily", "body", "boolean", false, "look for a new release every day")}, `{"nodes_too": true, "check_daily": true}`),
 
 		// ---- DNS server ----
