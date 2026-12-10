@@ -24,6 +24,7 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/logs"
 	"github.com/Sir-MmD/dns-ui/internal/pki"
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
 // Panel is the running panel.
@@ -39,6 +40,7 @@ type Panel struct {
 	Started time.Time
 
 	nodes    *nodeManager
+	xray     *xray.Manager
 	web      *webServer
 	cfgVer   atomic.Int64
 	buildMu  sync.Mutex
@@ -89,6 +91,8 @@ func (p *Panel) Run(ctx context.Context) error {
 	p.loadCert()
 
 	local, _ := p.DB.LocalNode()
+	p.xray = xray.NewManager(filepath.Join(p.Dir, "xray"), p.Log.With("comp", "xray"))
+	defer p.xray.Close()
 	p.Engine = engine.New(engine.Options{
 		Log: p.Log.With("comp", "engine"),
 		Geo: p.Geo,
@@ -96,7 +100,9 @@ func (p *Panel) Run(ctx context.Context) error {
 			if a, err := netip.ParseAddr(c.Client); err == nil {
 				c.CC = p.Country(a)
 			}
-			c.NodeID = local.ID
+			if c.NodeID == 0 && local != nil {
+				c.NodeID = local.ID
+			}
 			p.Logs.AddConn(c)
 		},
 		ACME: p.acme.challenge,
@@ -215,7 +221,7 @@ func (p *Panel) loadCert() error {
 type mapper struct{ p *Panel }
 
 func (m mapper) MapL4(ctx context.Context, nodeID, groupID int64, pool, client netip.Addr, name string) error {
-	if n, err := m.p.DB.LocalNode(); err == nil && n.ID == nodeID {
+	if n, err := m.p.DB.Node(nodeID); err == nil && (n.Local || n.IsXray()) {
 		_, err := m.p.Engine.MapL4(ctx, groupID, client, name)
 		return err
 	}

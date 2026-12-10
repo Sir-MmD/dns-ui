@@ -16,6 +16,9 @@ await esbuild.build({
 });
 for (const f of readdirSync('css')) cpSync(join('css', f), join(out, 'assets', f));
 cpSync('static/logo.svg', join(out, 'assets/logo.svg'));
+for (const icon of ['icon-192.png', 'icon-512.png']) {
+  if (existsSync(join('static', icon))) cpSync(join('static', icon), join(out, 'assets', icon));
+}
 cpSync('node_modules/flag-icons/flags/4x3', join(out, 'assets/flags'), { recursive: true });
 for (const f of readdirSync('pages')) cpSync(join('pages', f), join(out, f));
 writeFileSync(join(out, '.gitkeep'), '');

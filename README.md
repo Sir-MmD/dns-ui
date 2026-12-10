@@ -21,10 +21,11 @@ Gemini and Spotify.
 - Domains, wildcards, regex and geosite categories
 - Layer 7 (SNI) and Layer 4 (port) forwarding
 - Remote nodes over mutual TLS, added with one command
-- Client whitelist with data limits, speed caps and expiry dates
+- Local Xray-Core (TUN) outbound nodes (VLESS, VMess, Trojan, Shadowsocks, SOCKS5 or custom JSON) with per-tunnel Linux policy routing
+- Client whitelist with data limits, speed caps, expiry dates and a public IP self-registration PWA
 - Live stats and searchable logs
 - Let's Encrypt for a domain or a plain IP, two-factor sign-in, Telegram alerts and backups
-- One-click updates and a full REST API
+- One-click updates, a full REST API and a built-in MCP server (Streamable HTTP & `dns-ui mcp` stdio bridge)
 - Install script, or a Docker image for amd64 and arm64
 
 <table>
@@ -89,6 +90,30 @@ and `DNS_UI_EMAIL` turn on HTTPS. Layer 4 needs IP forwarding on the host:
 In the panel, open **Nodes > Add node** and run the command it shows as root on
 the new server. The command is valid for 30 minutes. The panel server itself can
 forward too, as "This server".
+
+You can also add **Xray-Core (TUN)** nodes directly on the panel server: choose
+**Xray-Core (TUN)** in **Nodes > Add node**, paste a `vless://`, `vmess://`,
+`trojan://`, `ss://` or `socks5://` link (or custom outbound JSON), and assign
+DNS groups to it. Traffic matched by those groups is policy-routed (`fwmark` +
+dedicated routing table) into Xray's TUN interface instead of going to a remote
+node.
+
+## Client IP Self-Auth (PWA)
+
+In whitelist mode, enable **Self-Auth PWA** on a client and generate their
+personal link on the **Clients** page. Users can open `/auth/` (configurable in
+**Settings > Client Auth**, outside the secret admin path) or install it as a
+PWA to authorize or rotate their dynamic public IP with one tap.
+
+## MCP Server
+
+DNS-UI exposes a built-in Model Context Protocol (MCP) Streamable HTTP endpoint
+at `<panel-url>mcp` (configured in **Settings > API** and authenticated with
+API bearer tokens), plus a CLI stdio bridge for local MCP clients:
+
+```sh
+dns-ui mcp --url https://panel.example.com:2053/secret/mcp --token dns-ui_...
+```
 
 ## How it works
 

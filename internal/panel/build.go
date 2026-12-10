@@ -7,10 +7,12 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/config"
 	"github.com/Sir-MmD/dns-ui/internal/dnssrv"
 	"github.com/Sir-MmD/dns-ui/internal/engine"
+	"github.com/Sir-MmD/dns-ui/internal/geo"
 	"github.com/Sir-MmD/dns-ui/internal/logs"
 	"github.com/Sir-MmD/dns-ui/internal/match"
 	"github.com/Sir-MmD/dns-ui/internal/resolver"
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/xray"
 )
 
 // snapshot is everything read from the database for one rebuild.
@@ -74,14 +76,29 @@ func (p *Panel) Rebuild() {
 		pol.TTL = uint32(s.dns.TTL)
 	}
 	nodeByID := map[int64]*store.Node{}
+	var localNode *store.Node
 	for _, n := range s.nodes {
 		nodeByID[n.ID] = n
+		if n.Local {
+			localNode = n
+		}
+	}
+	for _, n := range s.nodes {
 		if !n.Enabled {
 			continue
 		}
+		addr4, addr6 := n.Addr, n.Addr6
+		if n.IsXray() && localNode != nil {
+			if addr4 == "" {
+				addr4 = localNode.Addr
+			}
+			if addr6 == "" {
+				addr6 = localNode.Addr6
+			}
+		}
 		t := &dnssrv.Target{NodeID: n.ID, Name: n.Name}
-		t.Addr4, _ = netip.ParseAddr(n.Addr)
-		t.Addr6, _ = netip.ParseAddr(n.Addr6)
+		t.Addr4, _ = netip.ParseAddr(addr4)
+		t.Addr6, _ = netip.ParseAddr(addr6)
 		pol.Targets[n.ID] = t
 	}
 	var mg []match.Group
@@ -101,7 +118,15 @@ func (p *Panel) Rebuild() {
 		pol.Groups[g.ID] = r
 		mg = append(mg, match.Group{ID: g.ID, Domains: g.Domains, Geosite: g.Geosite})
 	}
-	pol.Matcher = match.Build(mg, p.Geo.Get().Site)
+	var geoSite *geo.Site
+	var geoVer string
+	if p.Geo != nil {
+		if gf := p.Geo.Get(); gf != nil {
+			geoSite = gf.Site
+			geoVer = gf.Version
+		}
+	}
+	pol.Matcher = match.Build(mg, geoSite)
 	if len(pol.Matcher.Missing) > 0 {
 		p.Log.Warn("geosite categories not found", "comp", "dns", "names", pol.Matcher.Missing)
 	}
@@ -114,15 +139,17 @@ func (p *Panel) Rebuild() {
 		pol.AddClient(cr, c.IPs)
 		ccs = append(ccs, engine.ClientConf{ID: c.ID, IPs: c.IPs, All: c.AllGroups, Groups: c.Groups, Blocked: cr.Blocked})
 	}
-	p.DNS.SetPolicy(pol)
-	cache := 0
-	if s.dns.Cache {
-		cache = 50000
-	}
-	if r, err := resolver.New(s.dns.Upstreams, cache); err == nil {
-		p.DNS.SetResolver(r)
-	} else {
-		p.Log.Error("bad upstream", "comp", "dns", "err", err)
+	if p.DNS != nil {
+		p.DNS.SetPolicy(pol)
+		cache := 0
+		if s.dns.Cache {
+			cache = 50000
+		}
+		if r, err := resolver.New(s.dns.Upstreams, cache); err == nil {
+			p.DNS.SetResolver(r)
+		} else {
+			p.Log.Error("bad upstream", "comp", "dns", "err", err)
+		}
 	}
 	p.Log.Info("rules loaded", "comp", "dns", "groups", len(pol.Groups), "rules", pol.Matcher.Rules)
 
@@ -139,24 +166,80 @@ func (p *Panel) Rebuild() {
 		}
 	}
 	for _, n := range s.nodes {
-		cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4, Pool: n.Pool,
-			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: p.Geo.Get().Version}
-		if !n.Local {
-			cfg.Trusted = trusted
+		if n.Local {
+			cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4,
+				Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: geoVer}
+			poolSeen := map[string]bool{}
+			addPool := func(ips []string) {
+				for _, ip := range ips {
+					if !poolSeen[ip] {
+						poolSeen[ip] = true
+						cfg.Pool = append(cfg.Pool, ip)
+					}
+				}
+			}
+			addPool(n.Pool)
+
+			// Local engine handles groups targeting This server AND all enabled Xray TUN nodes.
+			tunByNode := map[int64]*engine.TunnelTarget{}
+			for _, xn := range s.nodes {
+				if !xn.IsXray() || !xn.Enabled || xn.Xray == nil {
+					continue
+				}
+				xc := *xn.Xray
+				if err := xray.Normalize(&xc, xn.ID); err != nil {
+					continue
+				}
+				if xn.L7 {
+					cfg.L7 = true
+				}
+				if xn.L4 {
+					cfg.L4 = true
+					addPool(xn.Pool)
+				}
+				tunByNode[xn.ID] = &engine.TunnelTarget{
+					NodeID: xn.ID,
+					Iface:  xc.Iface,
+					Mark:   xc.Mark,
+					Table:  xc.Table,
+				}
+			}
+			for _, g := range s.groups {
+				if !g.Enabled {
+					continue
+				}
+				if g.NodeID == n.ID {
+					cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports})
+				} else if tun := tunByNode[g.NodeID]; tun != nil {
+					cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports, Tunnel: tun})
+				}
+			}
+			if p.Engine != nil {
+				if err := p.Engine.Apply(cfg); err != nil {
+					p.Log.Error("local engine", "comp", "engine", "err", err)
+				}
+			}
+			continue
 		}
+		if n.IsXray() {
+			continue
+		}
+		cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4, Pool: n.Pool,
+			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: geoVer, Trusted: trusted}
 		for _, g := range s.groups {
 			if g.NodeID != n.ID || !g.Enabled {
 				continue
 			}
 			cfg.Groups = append(cfg.Groups, engine.GroupConf{ID: g.ID, Name: g.Name, Layer: g.Layer, Domains: g.Domains, Geosite: g.Geosite, Pool: g.PoolIP, Ports: g.Ports})
 		}
-		if n.Local {
-			if err := p.Engine.Apply(cfg); err != nil {
-				p.Log.Error("local engine", "comp", "engine", "err", err)
-			}
-			continue
+		if p.nodes != nil {
+			p.nodes.setConfig(n, cfg)
 		}
-		p.nodes.setConfig(n, cfg)
 	}
-	p.nodes.sync(s.nodes)
+	if p.xray != nil {
+		p.xray.Sync(s.nodes)
+	}
+	if p.nodes != nil {
+		p.nodes.sync(s.nodes)
+	}
 }

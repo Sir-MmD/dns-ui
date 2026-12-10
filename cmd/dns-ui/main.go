@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
+	"github.com/Sir-MmD/dns-ui/internal/mcp"
 	"github.com/Sir-MmD/dns-ui/internal/node"
 	"github.com/Sir-MmD/dns-ui/internal/panel"
 	"github.com/Sir-MmD/dns-ui/internal/store"
@@ -60,6 +61,8 @@ func main() {
 		err = printURI()
 	case "setting", "settings":
 		err = setting(args[1:])
+	case "mcp":
+		err = runMCP(args[1:])
 	case "node":
 		if len(args) >= 2 && args[1] == "join" {
 			// the token comes in DNS_UI_JOIN (node.sh), or as the next argument
@@ -801,4 +804,20 @@ func uninstall(dir string) {
 		return
 	}
 	fmt.Println("DNS-UI is removed.")
+}
+
+func runMCP(args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	url := fs.String("url", os.Getenv("DNS_UI_MCP_URL"), "MCP Streamable HTTP endpoint URL (or DNS_UI_MCP_URL)")
+	token := fs.String("token", os.Getenv("DNS_UI_TOKEN"), "DNS-UI API bearer token (or DNS_UI_TOKEN)")
+	insecure := fs.Bool("insecure", false, "skip TLS certificate verification")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*url) == "" {
+		return errors.New("pass --url https://host:port/panel/mcp (or set DNS_UI_MCP_URL)")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return mcp.RunStdioBridge(ctx, *url, strings.TrimSpace(*token), *insecure, os.Stdin, os.Stdout)
 }

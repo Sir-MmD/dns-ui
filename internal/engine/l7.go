@@ -133,11 +133,20 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		return
 	}
 
+	var tun *TunnelTarget
+	if g := cfg.groups[gid]; g != nil && g.Tunnel != nil && g.Tunnel.NodeID != 0 {
+		ev.NodeID = g.Tunnel.NodeID
+		tun = g.Tunnel
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	ips, err := e.res.Load().LookupIP(ctx, name, false)
 	cancel()
 	var dest netip.Addr
 	for _, ip := range ips {
+		if tun != nil && !ip.Unmap().Is4() {
+			continue
+		}
 		if e.allowedDest(ip) {
 			dest = ip
 			break
@@ -147,7 +156,14 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		finish("failed")
 		return
 	}
-	up, err := net.DialTimeout("tcp", netip.AddrPortFrom(dest, uint16(port)).String(), 8*time.Second)
+	dialer := net.Dialer{Timeout: 8 * time.Second}
+	network := "tcp"
+	if tun != nil {
+		dialer.Control = tunnelSocketControl(tun.Iface, tun.Mark)
+		network = "tcp4"
+		dest = dest.Unmap()
+	}
+	up, err := dialer.Dial(network, netip.AddrPortFrom(dest, uint16(port)).String())
 	if err != nil {
 		finish("failed")
 		return
@@ -157,7 +173,13 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 		finish("failed")
 		return
 	}
-	e.counters.l7conns.Add(1)
+	isTunnel := ev.NodeID != cfg.cfg.NodeID
+	if isTunnel {
+		e.addNodeL7(ev.NodeID, int64(len(head)), 0, 1)
+	} else {
+		e.counters.l7conns.Add(1)
+		e.counters.l7up.Add(int64(len(head)))
+	}
 	e.counters.open.Add(1)
 	defer e.counters.open.Add(-1)
 
@@ -171,13 +193,13 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		n := e.pipe(up, c, b, client, true)
+		n := e.pipe(up, c, b, client, ev.NodeID, isTunnel, true)
 		ev.Up += n
 		if t, ok := up.(*net.TCPConn); ok {
 			t.CloseWrite()
 		}
 	}()
-	ev.Down = e.pipe(c, up, b, client, false)
+	ev.Down = e.pipe(c, up, b, client, ev.NodeID, isTunnel, false)
 	if t, ok := c.(*net.TCPConn); ok {
 		t.CloseWrite()
 	}
@@ -196,7 +218,7 @@ func (e *Engine) handle(c net.Conn, tlsPort bool) {
 }
 
 // pipe copies src to dst, counting bytes (and slowing down when the client is throttled).
-func (e *Engine) pipe(dst, src net.Conn, b *bucket, client netip.Addr, upstream bool) int64 {
+func (e *Engine) pipe(dst, src net.Conn, b *bucket, client netip.Addr, nodeID int64, isTunnel, upstream bool) int64 {
 	buf := make([]byte, 32*1024)
 	var total int64
 	ip := client.String()
@@ -211,7 +233,13 @@ func (e *Engine) pipe(dst, src net.Conn, b *bucket, client netip.Addr, upstream 
 				return total + int64(n)
 			}
 			total += int64(n)
-			if upstream {
+			if isTunnel {
+				if upstream {
+					e.addNodeL7(nodeID, int64(n), 0, 0)
+				} else {
+					e.addNodeL7(nodeID, 0, int64(n), 0)
+				}
+			} else if upstream {
 				e.counters.l7up.Add(int64(n))
 			} else {
 				e.counters.l7down.Add(int64(n))

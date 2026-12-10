@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
+	"github.com/Sir-MmD/dns-ui/internal/geo"
 	"github.com/Sir-MmD/dns-ui/internal/match"
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
@@ -74,7 +75,7 @@ func (p *Panel) reserved(n *store.Node) []store.Port {
 	if n.L7 {
 		out = append(out, store.Port{Proto: "tcp", From: 80}, store.Port{Proto: "tcp", From: 443})
 	}
-	if n.Local {
+	if n.Local || n.IsXray() {
 		gen := config.LoadGeneral(p.DB)
 		out = append(out, store.Port{Proto: "tcp", From: gen.Port})
 		for _, l := range config.LoadDNS(p.DB).Listeners {
@@ -130,10 +131,19 @@ func (p *Panel) check(g *store.Group) (*GroupCheck, error) {
 			out.Invalid = append(out.Invalid, i)
 		}
 	}
+	nodeMap := map[int64]*store.Node{}
+	for _, n := range nodes {
+		nodeMap[n.ID] = n
+	}
+	isPanelHost := func(n *store.Node) bool { return n != nil && (n.Local || n.IsXray()) }
 	clashesOn := func(n *store.Node, ip string) []Clash {
 		var cs []Clash
 		for _, o := range all {
-			if o.ID == g.ID || o.Layer != "L4" || o.NodeID != n.ID || o.PoolIP != ip {
+			if o.ID == g.ID || o.Layer != "L4" || o.PoolIP != ip {
+				continue
+			}
+			sameHost := o.NodeID == n.ID || (isPanelHost(n) && isPanelHost(nodeMap[o.NodeID]))
+			if !sameHost {
 				continue
 			}
 			for _, theirs := range o.Ports {
@@ -287,7 +297,10 @@ func (p *Panel) validateGroup(g *store.Group) error {
 	if g.Domains == nil {
 		g.Domains = []string{}
 	}
-	site := p.Geo.Get().Site
+	var site *geo.Site
+	if p.Geo != nil {
+		site = p.Geo.Get().Site
+	}
 	var geo []string
 	gseen := map[string]bool{}
 	for _, c := range g.Geosite {
@@ -295,7 +308,7 @@ func (p *Panel) validateGroup(g *store.Group) error {
 		if c == "" || gseen[c] {
 			continue
 		}
-		if !site.Has(c) {
+		if site == nil || !site.Has(c) {
 			return fmt.Errorf("geosite:%s is not in geosite.dat", c)
 		}
 		gseen[c] = true

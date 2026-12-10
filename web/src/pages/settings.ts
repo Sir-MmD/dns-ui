@@ -10,6 +10,8 @@ interface Settings {
   geo: { interval_h: number };
   telegram: { enabled: boolean; token: string; chat_id: string; via: number; notify: { login: boolean; failed_login: boolean; node_down: boolean; cert_expiry: boolean }; backup: boolean; backup_interval_h: number; backup_password: string };
   api: { enabled: boolean };
+  mcp: { enabled: boolean; read_only: boolean };
+  client_auth: { enabled: boolean; path: string; title: string; dns_server_ip: string; allow_manual_ip: boolean; trust_proxy: boolean; require_https: boolean; cooldown_sec: number };
   update: { nodes_too: boolean; check_daily: boolean; last_check: number; latest: string; latest_date: string; notes: string[] };
   account: { username: string; totp: boolean };
   base_url: string; server_ip: string; version: string; built: string;
@@ -197,25 +199,46 @@ start(async () => {
     catch (e) { fail(e); } finally { b.classList.remove('busy'); }
   });
 
-  // ---- API tokens ----
+  // ---- API tokens & MCP ----
   inp('api-on').checked = S.api.enabled;
   inp('api-url').value = S.base_url + 'api/v1';
   inp('api-on').addEventListener('change', () => put('settings/api', { enabled: inp('api-on').checked }).then(() => toast(inp('api-on').checked ? 'API on' : 'API off')).catch(fail));
   $('api-copy').addEventListener('click', () => navigator.clipboard.writeText(inp('api-url').value).then(() => toast('Copied')));
+  if (S.mcp) {
+    inp('mcp-on').checked = S.mcp.enabled;
+    inp('mcp-ro').checked = S.mcp.read_only;
+  }
+  const mcpUrl = S.base_url + 'mcp';
+  inp('mcp-url').value = mcpUrl;
+  $('mcp-cfg').textContent = JSON.stringify({
+    mcpServers: {
+      'dns-ui': { url: mcpUrl, headers: { Authorization: 'Bearer YOUR_TOKEN' } },
+      'dns-ui-stdio': { command: 'dns-ui', args: ['mcp', '--url', mcpUrl, '--token', 'YOUR_TOKEN'] },
+    },
+  }, null, 2);
+  const saveMCP = () => put('settings/mcp', { enabled: inp('mcp-on').checked, read_only: inp('mcp-ro').checked }).then(() => toast('MCP settings saved')).catch(fail);
+  inp('mcp-on').addEventListener('change', saveMCP);
+  inp('mcp-ro').addEventListener('change', saveMCP);
+  $('mcp-copy').addEventListener('click', () => navigator.clipboard.writeText(mcpUrl).then(() => toast('Copied')));
+  $('mcp-cfg-copy').addEventListener('click', () => navigator.clipboard.writeText($('mcp-cfg').textContent || '').then(() => toast('Snippet copied')));
   async function fillTokens() {
-    const ts = await get<{ id: number; name: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
-    $('toks').innerHTML = ts.length ? ts.map(t => '<tr><td>' + esc(t.name) + '</td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
-      + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>').join('')
-      : '<tr><td colspan="6" class="empty">No tokens yet</td></tr>';
+    const ts = await get<{ id: number; name: string; scope?: string; last4: string; created: number; last_used: number; expires: number }[]>('tokens');
+    $('toks').innerHTML = ts.length ? ts.map(t => {
+      const label = t.scope === 'mcp_ro' ? 'MCP read-only' : t.scope === 'mcp' ? 'MCP read/write' : 'REST API';
+      const cls = t.scope === 'mcp_ro' || t.scope === 'mcp' ? 'tag--info' : '';
+      return '<tr><td>' + esc(t.name) + '</td><td><span class="tag ' + cls + '">' + label + '</span></td><td class="tok">dns-ui_••••••' + esc(t.last4) + '</td><td class="mono muted">' + dateOnly(t.created) + '</td><td class="mono muted">' + ago(t.last_used) + '</td><td class="mono muted">' + (t.expires ? dateOnly(t.expires) : 'never') + '</td>'
+        + '<td class="r"><button class="icon-btn danger" data-revoke="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="Revoke">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+    }).join('')
+      : '<tr><td colspan="7" class="empty">No tokens yet</td></tr>';
   }
   fillTokens().catch(fail);
   $('tok-new').addEventListener('click', () => {
-    inp('t-name').value = ''; sel('t-exp').value = '0'; $('t-out-row').hidden = true; $('t-create').hidden = false; $('t-cancel').textContent = 'Cancel';
+    inp('t-name').value = ''; sel('t-scope').value = ''; sel('t-exp').value = '0'; $('t-out-row').hidden = true; $('t-create').hidden = false; $('t-cancel').textContent = 'Cancel';
     openModal('m-token');
   });
   $('t-create').addEventListener('click', async () => {
     try {
-      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, days: +sel('t-exp').value });
+      const r = await post<{ secret: string }>('tokens', { name: inp('t-name').value, scope: sel('t-scope').value, days: +sel('t-exp').value });
       $('t-out').textContent = r.secret; $('t-out-row').hidden = false; $('t-create').hidden = true; $('t-cancel').textContent = 'Done';
       fillTokens();
     } catch (e) { fail(e); }
@@ -227,6 +250,21 @@ start(async () => {
       try { await del('tokens/' + b.getAttribute('data-revoke')); toast('Token revoked'); fillTokens(); } catch (er) { fail(er); }
     }
   });
+
+  // ---- Client Auth PWA ----
+  function fillClientAuth() {
+    const ca = S.client_auth;
+    if (!ca) return;
+    inp('ca-on').checked = ca.enabled;
+    inp('ca-path').value = ca.path || '/auth';
+    inp('ca-title').value = ca.title || 'DNS-UI Access';
+    inp('ca-dnsip').value = ca.dns_server_ip || '';
+    inp('ca-manual').checked = !!ca.allow_manual_ip;
+    inp('ca-https').checked = ca.require_https !== false;
+    inp('ca-proxy').checked = !!ca.trust_proxy;
+    inp('ca-cool').value = String(ca.cooldown_sec ?? 5);
+  }
+  fillClientAuth();
 
   // ---- update ----
   let docker = false;
@@ -307,6 +345,17 @@ start(async () => {
         setTimeout(refreshDns, 800);
       } else if (sec === 'geo') { await put('settings/geo', { interval_h: +sel('geo-int').value }); toast('Saved'); }
       else if (sec === 'telegram') { await put('settings/telegram', tgBody()); toast('Saved'); }
+      else if (sec === 'client_auth') {
+        const body = {
+          enabled: inp('ca-on').checked, path: inp('ca-path').value.trim(), title: inp('ca-title').value.trim(),
+          dns_server_ip: inp('ca-dnsip').value.trim(), allow_manual_ip: inp('ca-manual').checked,
+          require_https: inp('ca-https').checked,
+          trust_proxy: inp('ca-proxy').checked, cooldown_sec: +inp('ca-cool').value || 0,
+        };
+        await put('settings/client_auth', body);
+        S.client_auth = body;
+        toast('Saved');
+      }
     } catch (er) { fail(er); } finally { b.classList.remove('busy'); }
   });
 });
